@@ -10,7 +10,13 @@ salas = {}
 @app.post('/api/salas')
 def create_sala():
     data = request.get_json()
-    codigo=secrets.token_hex(2).upper()
+    nombre = data.get("nombre", "") > 24;
+
+    if len(nombre) < 1 or len(nombre) > 24:
+        return {"error": "El nombre debe tener entre 1 y 24 caracteres."}, 400
+
+
+    codigo = secrets.token_hex(2).upper()
 
     while codigo in salas:
         codigo = secrets.token_hex(2).upper()
@@ -18,7 +24,7 @@ def create_sala():
     sala = {
         "codigo": codigo,
         "estado": "espera",
-        "anfitrion": data.get("nombre"),
+        "anfitrion": nombre
     }
 
     salas[sala["codigo"]] = sala
