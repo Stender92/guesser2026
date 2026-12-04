@@ -1,122 +1,128 @@
 import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
 import './App.css'
 
 function App() {
-  const [count, setCount] = useState(0)
+  const [nombre, setNombre] = useState('');
+  const [codigo, setCodigo] = useState('');
+  const [sala, setSala] = useState(null);
+  const [token, setToken] = useState("");
+  const [jugadorId, setJugadorId] = useState("");
+  const [error, setError] = useState("");
 
-  return (
-    <>
+  function guardarSala(datos) {
+    const {token, jugador_id, ...datosSala} = datos;
+
+    setSala(datosSala);
+    setToken(token);
+    setJugadorId(jugador_id);
+  }
+
+  async function crearSala() {
+    setError("");
+    
+    try {
+    const respuesta = await fetch('/api/salas', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({nombre})
+    });
+    const datos = await respuesta.json();
+
+    if (respuesta.ok) {
+      guardarSala(datos);
+    } else {
+      setError(datos.error);
+    }
+    } catch (error) {
+      console.error(error);
+      setError("No se pudo conectar con el servidor.");
+    }
+  }
+
+    async function unirseSala() {
+      setError("");
+
+      try {
+        const respuesta = await fetch(`/api/salas/${codigo.trim().toUpperCase()}/jugadores`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({nombre})
+        });
+        const datos = await respuesta.json();
+
+        if (respuesta.ok) {
+          guardarSala(datos);
+        } else {
+          setError(datos.error);
+        }
+      } catch (error) {
+        setError("No se pudo conectar con el servidor.");
+      }
+    }
+
+    async function actualizarSala() {
+      try {
+        const respuesta = await fetch(`/api/salas/${sala.codigo}`, {
+          headers: {
+            'Authorization': `Bearer ${token}`
+          }
+        });
+        const datos = await respuesta.json();
+
+        if (respuesta.ok) {
+          setSala(datos);
+          setError("");
+        } else {
+          setError(datos.error);
+        } 
+      } catch {
+        setError("No se pudo conectar con el servidor.");
+      }
+    }
+
+    if (sala) {
+      return (
+        <section id="center">
+          <h1>GUESSER</h1>
+          <h2>Sala: {sala.codigo}</h2>
+          <p>Estado: {sala.estado}</p>
+          <h3>Jugadores: {sala.jugadores.length}/10</h3>
+
+          <ul>
+            {sala.jugadores.map((jugador) => (
+              <li key={jugador.id}>
+                {jugador.id}
+                {jugador.conectado ? "🟢":"🔴"}
+                {" "}{jugador.nombre}
+                {jugador.id === sala.anfitrion_id && "👑"}
+                {jugador.id === jugadorId && " (Tú)"}
+              </li>
+                ))}
+          </ul>
+
+          <button onClick={actualizarSala}>Actualizar sala</button>
+          {error && <p className="error">{error}</p>}
+        </section>
+      );
+    }
+
+    return (
       <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.jsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
+        <h1>GUESSER</h1>
+        <h2>¿Quién soy?</h2>
+
+        <input type="text" placeholder="Tu nombre" maxLength={24} value={nombre} onChange={(e) => setNombre(e.target.value)} />
+        <button onClick={crearSala}>Crear sala</button>
+        <hr/>
+        <input type="text" placeholder="Código de sala" maxLength={4} value={codigo} onChange={(e) => setCodigo(e.target.value.toUpperCase())} />
+        <button onClick={unirseSala}>Unirse a sala</button>
+        {error && <p>{error}</p>}
       </section>
+    );
+  }
 
-      <div className="ticks"></div>
-
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
-  )
-}
-
-export default App
+export default App;
