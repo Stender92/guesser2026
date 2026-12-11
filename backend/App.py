@@ -74,6 +74,7 @@ def sala_publica(sala, jugador_id=None):
     return {
         "codigo": sala["codigo"],
         "estado": sala["estado"],
+        "ronda": sala["ronda"],
         "anfitrion": sala["anfitrion"],
         "anfitrion_id": sala["anfitrion_id"],
         "jugadores": jugadores_publicos
@@ -112,6 +113,7 @@ def create_sala():
     sala = {
         "codigo": codigo,
         "estado": "en espera",
+        "ronda": 0,
         "anfitrion": nombre,
         "anfitrion_id": jugador["id"],
         "jugadores": [jugador]
@@ -241,7 +243,50 @@ def iniciar_partida(codigo):
     for j, personaje in zip(sala["jugadores"], personajes):
         j["personaje"] = personaje
     sala["estado"] = "en partida"
+    sala["ronda"] = 1
     return {"mensaje": "Partida iniciada correctamente."}, 200
+
+@app.post('/api/salas/<codigo>/rondas')
+def nueva_ronda(codigo):
+    codigo = codigo.strip().upper()
+    sala = salas.get(codigo)
+
+    if sala is None:
+            return {"error": "La sala no existe."}, 404
+    
+    jugador = autenticar_jugador(sala)
+    
+    if jugador is None:
+        return {"error": "No autorizado."}, 401
+    
+    if jugador["id"] != sala["anfitrion_id"]:
+        return {"error": "Solo el anfitrion puede cambiar de ronda."}, 403
+    
+    if sala["estado"] != "en partida":
+        return {"error": "La partida no ha comenzado."}, 409
+    
+    if len(sala["jugadores"]) < 2:
+        return {"error": "Se necesitan al menos 2 jugadores."}, 409
+    
+    ahora = time.monotonic()
+
+    if any(ahora - j["ultima_conexion"] > TIEMPO_DESCONEXION for j in sala["jugadores"]):
+        return {"error": "Todos los jugadores deben estar conectados."}, 409
+
+    anteriores = [j["personaje"] for j in sala["jugadores"]]
+
+    while True:
+        personajes = random.sample(PERSONAJES, len(sala["jugadores"]))
+
+        if all(nuevo != anterior for nuevo, anterior in zip(personajes, anteriores)):
+            break
+
+    for j, personaje in zip(sala["jugadores"], personajes):
+        j["personaje"] = personaje
+
+    sala["ronda"] += 1
+
+    return sala_publica(sala, jugador["id"]), 200
 
 @app.get('/api/salas/<codigo>/jugadores/<jugador_id>/imagen')
 def obtener_imagen(codigo, jugador_id):
