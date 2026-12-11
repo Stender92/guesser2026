@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 
-function ImagenPersonaje({ codigo, jugadorId, token }) {
+function ImagenPersonaje({ codigo, jugadorId, token, ronda }) {
     const [imagen, setImagen] = useState(null);
     const [error, setError] = useState(false);
 
@@ -50,7 +50,7 @@ function ImagenPersonaje({ codigo, jugadorId, token }) {
                 URL.revokeObjectURL(urlTemporal)
             }
         };
-    }, [codigo, jugadorId, token]);
+    }, [codigo, jugadorId, token, ronda]);
 
     if(error) {
         return <p>Imagen no disponible.</p>

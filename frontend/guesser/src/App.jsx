@@ -142,6 +142,32 @@ function App() {
       }
     }
 
+    async function nuevaRonda(){
+      setError("");
+
+      try{
+        const respuesta = await fetch(
+          `/api/salas/${sala.codigo}/rondas`, {
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${token}`
+            }
+          }
+        );
+
+        const datos = await respuesta.json();
+        if (respuesta.ok) {
+          setSala(datos);
+        } else {
+          setError(datos.error);
+        }
+
+      } catch(error) {
+        console.error(error);
+        setError("No se pudo iniciar una nueva ronda.")
+      }
+    }
+
     useEffect(() => {
       async function recuperarSesion() {
         try {
@@ -199,6 +225,9 @@ function App() {
           <h1>GUESSER</h1>
           <h2>Sala: {sala.codigo}</h2>
           <p>Estado: {sala.estado}</p>
+          {sala.estado === "en partida" && (
+            <p>Ronda: {sala.ronda}</p>
+          )}
           <h3>Jugadores: {sala.jugadores.length}/10</h3>
 
           <ul>
@@ -230,6 +259,7 @@ function App() {
                             codigo={sala.codigo}
                             jugadorId={jugador.id}
                             token={token}
+                            ronda={sala.ronda}
                           />
                           <p>{jugador.personaje.nombre}</p>
                         </>
@@ -247,6 +277,16 @@ function App() {
             disabled={sala.jugadores.length < 2 || sala.jugadores.some(jugador => !jugador.conectado)
             }
             >Iniciar partida</button>
+          )}
+          {sala.anfitrion_id === jugadorId &&
+          sala.estado === "en partida" && (
+            <button
+            onClick={nuevaRonda}
+            disabled={
+              sala.jugadores.length < 2 ||
+              sala.jugadores.some(jugador => !jugador.conectado)
+            }
+            >Nueva ronda</button>
           )}
           <button onClick={salirSala}>Salir de la sala</button>
           {error && <p className="error">{error}</p>}
@@ -267,6 +307,6 @@ function App() {
         {error && <p>{error}</p>}
       </section>
     );
-  }
+}
 
 export default App;
