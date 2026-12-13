@@ -233,7 +233,6 @@ function App() {
           <ul>
             {sala.jugadores.map((jugador) => (
               <li key={jugador.id}>
-                {jugador.id}
                 {jugador.conectado ? "🟢":"🔴"}
                 {" "}{jugador.nombre}
                 {jugador.id === sala.anfitrion_id && "👑"}
