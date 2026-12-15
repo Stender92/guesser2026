@@ -15,6 +15,7 @@ Desarrollar una aplicación web multijugador que permita crear salas privadas, a
 - React
 - Vite
 - Git y GitHub
+- https://github.com/Stender92/guesser2026
 
 ## Arquitectura
 
