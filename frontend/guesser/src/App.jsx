@@ -1,6 +1,15 @@
-import { useState, useEffect } from 'react'
-import './App.css'
+import { useState, useEffect } from 'react';
+import './App.css';
+import SelectorEmoji from './SelectorEmoji';
 import ImagenPersonaje from './ImagenPersonaje';
+import Temporizador from './Temporizador';
+import { io } from 'socket.io-client';
+
+
+const socket = io ({
+  autoConnect: false,
+  transports: ['websocket']
+});
 
 function App() {
   const [nombre, setNombre] = useState('');
@@ -9,6 +18,7 @@ function App() {
   const [token, setToken] = useState("");
   const [jugadorId, setJugadorId] = useState("");
   const [error, setError] = useState("");
+  const [emojis, setEmojis] = useState([]);
 
   function guardarSala(datos) {
     const {token, jugador_id, ...datosSala} = datos;
@@ -107,6 +117,7 @@ function App() {
           setJugadorId("");
           setCodigo("");
           setError("");
+          setEmojis([]);
         } else {
           const datos = await respuesta.json();
           setError(datos.error);
@@ -168,6 +179,30 @@ function App() {
       }
     }
 
+    function enviarEmoji(emoji) {
+      if(!socket.connected) {
+        setError("No hay conexión con el servidor.");
+        return;
+      }
+
+      setError("");
+
+      socket.timeout(5000).emit(
+        "emoji:enviar",
+        { emoji },
+        (error, respuesta) => {
+          if (error) {
+            setError("No se pudo enviar el emoji.");
+            return;
+          }
+
+          if(!respuesta?.ok) {
+            setError(respuesta?.error || "Error al enviar el emoji.");
+          }
+        }
+      );
+    }
+
     useEffect(() => {
       async function recuperarSesion() {
         try {
@@ -207,68 +242,205 @@ function App() {
       } recuperarSesion();
     }, []);
 
-    useEffect(() => {
-      if (!sala?.codigo || !token) {
-        return;
+useEffect(() => {
+  if(!sala?.codigo || !token) {
+    return;
+  }
+
+  function conectarSala(){
+    socket.emit("sala:entrar", {
+      codigo: sala.codigo,
+      token: token
+    },(respuesta) => {
+      if (respuesta.ok) {
+        console.log("Conectado a la sala mediante Socket.IO.")
+      } else {
+        setError(respuesta.error);
       }
+    });
+  }
+  function recibirEstado(datos){
+    setSala(datos);
+  }
+  function recibirEmoji(datos){
+    const nuevo = {
+      ...datos,
+      x: 15 + Math.random() * 70
+    };
+    setEmojis(prev => [...prev.slice(-19), nuevo]);
+  }
+  function errorConexion(error){
+    console.log("Error de Socket.IO:", error.message);
+  }
 
-      const intervalo = setInterval(() => {
-        actualizarSala();
-      }, 3000);
+  socket.on("connect", conectarSala);
+  socket.on("sala:estado", recibirEstado);
+  socket.on("emoji:recibir", recibirEmoji);
+  socket.on("connect_error", errorConexion);
 
-      return () => {clearInterval(intervalo);
-    }; }, [sala?.codigo, token]);
+  if(socket.connected) {
+    conectarSala();
+  } else {
+    socket.connect();
+  }
+
+  return () => {
+    socket.off("connect", conectarSala);
+    socket.off("sala:estado", recibirEstado);
+    socket.off("emoji:recibir", recibirEmoji);
+    socket.off("connect_error", errorConexion);
+    socket.disconnect();
+  };
+
+}, [sala?.codigo, token]);
 
     if (sala) {
-      return (
-        <section id="center">
-          <h1>GUESSER</h1>
-          <h2>Sala: {sala.codigo}</h2>
-          <p>Estado: {sala.estado}</p>
-          {sala.estado === "en partida" && (
-            <p>Ronda: {sala.ronda}</p>
-          )}
-          <h3>Jugadores: {sala.jugadores.length}/10</h3>
+      const jugadorActivo = sala.jugadores.find(
+        jugador => jugador.id === sala.jugador_activo_id
+      );
 
-          <ul>
-            {sala.jugadores.map((jugador) => (
-              <li key={jugador.id}>
-                {jugador.conectado ? "🟢":"🔴"}
-                {" "}{jugador.nombre}
-                {jugador.id === sala.anfitrion_id && "👑"}
-                {jugador.id === jugadorId && " (Tú)"}
-                {sala.estado === "en partida" && (
-                  <div>
-                    {jugador.id === jugadorId ? (
-                      <>
-                        <div style={{ 
-                          fontSize:"100px",
-                          lineHeight:"150px",
-                          height:"150px",
-                          width:"150px",
-                          margin: "0 auto",
-                          textAlign: "center"
-                          }}>?</div>
-                        <p>Personaje desconocido</p>
-                      </>
+      const esMiTurno = sala.jugador_activo_id === jugadorId;
+
+      return (
+        <section id="center" className="sala-guesser">
+          <header className="cabecera-sala">
+            <h1>GUESSER</h1>
+            <span>
+              Sala: <strong>{sala.codigo}</strong>
+            </span>
+          </header>
+          {sala.estado === "en partida" ? (
+            <article className="tarjeta-turno">
+
+              <div className="datos-turno">
+                <span>
+                  Ronda: {sala.ronda} / {sala.total_rondas}
+                </span>
+
+                <span>
+                  Turno: {sala.turno} / {sala.total_turnos}
+                </span>
+              </div>
+              <Temporizador
+                tiempoLimite={sala.tiempo_limite}
+                horaServidor={sala.hora_servidor}
+                duracion={sala.duracion_fase}
+              />
+              {sala.fase === "resultado" ? (
+                <div className="resultado-turno">
+                  <h2>⏰ Tiempo agotado</h2>
+
+                  <p>
+                    {esMiTurno
+                      ? "No lograste adivinar tu personaje."
+                      : `${jugadorActivo?.nombre} no logró adivinar.`}
+                  </p>
+
+                  <strong>+0 puntos</strong>
+                </div>
+              ) : (
+                <h2>
+                  {esMiTurno
+                    ? "🎯 ¡Es tu turno!"
+                    : `🎯 Turno de ${jugadorActivo?.nombre ?? "..."}`}
+                </h2>
+              )}
+              {jugadorActivo && sala.fase !== "resultado" && (
+                <>
+                  <div className="retrato-turno">
+                    {esMiTurno ? (
+                      <span>?</span>
                     ) : (
-                      jugador.personaje && (
-                        <>
-                          <ImagenPersonaje
-                            codigo={sala.codigo}
-                            jugadorId={jugador.id}
-                            token={token}
-                            ronda={sala.ronda}
-                          />
-                          <p>{jugador.personaje.nombre}</p>
-                        </>
+                      jugadorActivo.personaje && (
+                        <ImagenPersonaje
+                          key={`${sala.ronda}-${jugadorActivo.id}`}
+                          codigo={sala.codigo}
+                          jugadorId={jugadorActivo.id}
+                          token={token}
+                          ronda={sala.ronda}
+                        />
                       )
                     )}
                   </div>
-                )}
-              </li>
-                ))}
-          </ul>
+
+                  <strong className="identidad-turno">
+                    {esMiTurno
+                      ? "¿Quién soy?"
+                      : jugadorActivo.personaje?.nombre}
+                  </strong>
+
+                  <p>
+                    {esMiTurno
+                      ? "Haz preguntas para descubrir tu personaje."
+                      : "Ayuda al jugador a descubrir su identidad."}
+                  </p>
+                </>
+              )}
+
+            </article>
+            ) : sala.estado === "finalizada" ? (
+              <article className="tarjeta-turno">
+                <h2>🏆 Partida finalizada</h2>
+
+                <p>
+                  Rondas jugadas: {sala.ronda}
+                </p>
+
+                <p>
+                  Gracias por jugar a GUESSER.
+                </p>
+              </article>
+            ) : (
+              <h2>Sala de espera</h2>
+            )}
+
+          <section className="participantes">
+            <h3>Jugadores: {sala.jugadores.length}/10</h3>
+
+            <ul>
+              {sala.jugadores.map(jugador => {
+
+                const activo =
+                  sala.estado === "en partida" &&
+                  jugador.id === sala.jugador_activo_id;
+
+                return (
+                  <li
+                    key={jugador.id}
+                    className={activo ? "fila-activa" : ""}
+                  >
+
+                    <span className="nombre-jugador">
+                      {jugador.conectado ? "🟢" : "🔴"}
+                      {" "}{jugador.nombre}
+                      {jugador.id === sala.anfitrion_id && " 👑"}
+                      {jugador.id === jugadorId && " (Tú)"}
+                    </span>
+
+                    <span className="estado-jugador">
+                      {!jugador.conectado
+                        ? "Desconectado"
+                        : sala.estado === "finalizada"
+                          ? "Finalizado"
+                          : activo && sala.fase === "resultado"
+                            ? "Turno terminado"
+                            : activo
+                              ? "Adivinando"
+                              : sala.estado === "en partida"
+                                ? "Esperando"
+                                : "Conectado"}
+                    </span>
+
+                    <strong className="puntaje-jugador">
+                      {jugador.puntaje} pts
+                    </strong>
+
+                  </li>
+                );
+              })}
+            </ul>
+
+          </section>
           {sala.anfitrion_id === jugadorId &&
           sala.estado === "en espera" && (
             <button 
@@ -277,17 +449,21 @@ function App() {
             }
             >Iniciar partida</button>
           )}
-          {sala.anfitrion_id === jugadorId &&
-          sala.estado === "en partida" && (
-            <button
-            onClick={nuevaRonda}
-            disabled={
-              sala.jugadores.length < 2 ||
-              sala.jugadores.some(jugador => !jugador.conectado)
-            }
-            >Nueva ronda</button>
-          )}
           <button onClick={salirSala}>Salir de la sala</button>
+          <SelectorEmoji enviarEmoji={enviarEmoji}/>
+          {emojis.map(e => (
+            <div
+              key={e.id}
+              className="emoji-flotante"
+              style={{ left: `${e.x}%` }}
+              onAnimationEnd={() =>
+                setEmojis(prev => prev.filter(items => items.id !== e.id))
+              }
+              >
+                <span>{e.emoji}</span>
+                <small>{e.nombre}</small>
+              </div>
+          ))}
           {error && <p className="error">{error}</p>}
         </section>
       );

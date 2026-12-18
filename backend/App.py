@@ -5,19 +5,36 @@ import time
 from personajes import PERSONAJES
 import random
 from pathlib import Path
+from flask_socketio import SocketIO, join_room
+import emoji
+from datetime import datetime, timedelta, timezone
+from threading import RLock
 
 app = Flask(__name__)
 CORS(app)
+
+socketio = SocketIO(
+    app,
+    async_mode="threading"
+)
+
+conexiones = {}
 
 app.config["MAX_CONTENT_LENGTH"] = 4096
 
 salas = {}
 
+bloqueo_salas = RLock()
 
 MAX_JUGADORES = 10
 MAX_SALAS = 100
 TIEMPO_DESCONEXION = 15
 DIRECTORIO_IMAGENES = Path(__file__).resolve().parent / "imagenes"
+INTERVALO_EMOJIS = 1
+TOTAL_RONDAS = 3
+TIEMPO_PREGUNTAS = 90
+TIEMPO_VOTACION = 15
+TIEMPO_RESULTADO = 5
 
 def validar_nombre(nombre):
     if not isinstance(nombre, str):
@@ -31,25 +48,170 @@ def crear_jugador(nombre):
         "token": secrets.token_hex(32),
         "nombre": nombre,
         "puntaje": 0,
-        "ultima_conexion": time.monotonic()
+        "conexiones": set(),
+        "ultimo_emoji": None
     }
+
+def sortear_turnos(sala):
+    jugadores = [
+        jugador["id"]
+        for jugador in sala["jugadores"]
+    ]
+
+    random.shuffle(jugadores)
+
+    sala["orden_turnos"] = jugadores
+    sala["turno"] = 0
+    sala["jugador_activo_id"] = None
+
+def iniciar_turno(sala):
+    sala["turno"] += 1
+
+    sala["jugador_activo_id"] = sala["orden_turnos"][
+        sala["turno"] - 1
+    ]
+
+    sala["fase"] = "preguntas"
+    sala["votos"] = {}
+    sala["resultado"] = None
+    sala["tiempo_restante_preguntas"] = None
+
+    sala["tiempo_limite"] = (
+        datetime.now(timezone.utc)
+        + timedelta(seconds=TIEMPO_PREGUNTAS)
+    )
+
+def finalizar_por_tiempo(sala):
+    sala["fase"] = "resultado"
+
+    sala["resultado"] = {
+        "tipo": "tiempo_agotado",
+        "jugador_id": sala["jugador_activo_id"],
+        "acierto": False,
+        "mensaje": "Se acabó el tiempo."
+    }
+
+    sala["votos"] = {}
+
+    sala["tiempo_limite"] = (
+        datetime.now(timezone.utc)
+        + timedelta(seconds=TIEMPO_RESULTADO)
+    )
+
+def finalizar_partida(sala):
+    sala["estado"] = "finalizada"
+    sala["fase"] = None
+    sala["jugador_activo_id"] = None
+    sala["tiempo_limite"] = None
+    sala["tiempo_restante_preguntas"] = None
+    sala["votos"] = {}
+    sala["resultado"] = None
+
+def preparar_nueva_ronda(sala):
+    sala["ronda"] += 1
+
+    jugadores = sala["jugadores"]
+
+    anteriores = [
+        jugador["personaje"]
+        for jugador in jugadores
+    ]
+
+    personajes = random.sample(
+        PERSONAJES,
+        len(jugadores)
+    )
+
+    for i in range(len(jugadores)):
+        if personajes[i] == anteriores[i]:
+            otro = (i + 1) % len(jugadores)
+
+            personajes[i], personajes[otro] = (
+                personajes[otro],
+                personajes[i]
+            )
+
+    for jugador, personaje in zip(jugadores, personajes):
+        jugador["personaje"] = personaje
+
+    sortear_turnos(sala)
+    iniciar_turno(sala)
+
+def avanzar_turno(sala):
+    if len(sala["jugadores"]) < 2:
+        finalizar_partida(sala)
+        return
+
+    ids_presentes = {
+        jugador["id"]
+        for jugador in sala["jugadores"]
+    }
+
+    while sala["turno"] < len(sala["orden_turnos"]):
+        siguiente_id = sala["orden_turnos"][sala["turno"]]
+
+        if siguiente_id in ids_presentes:
+            iniciar_turno(sala)
+            return
+
+        sala["turno"] += 1
+
+    if sala["ronda"] >= sala["total_rondas"]:
+        finalizar_partida(sala)
+        return
+
+    preparar_nueva_ronda(sala)
+
+def controlar_partida(codigo, sala_original):
+    while True:
+        socketio.sleep(0.25)
+
+        with bloqueo_salas:
+            sala = salas.get(codigo)
+
+            if sala is not sala_original:
+                return
+
+            if sala["estado"] != "en partida":
+                return
+
+            limite = sala["tiempo_limite"]
+
+            if limite is None:
+                continue
+
+            if datetime.now(timezone.utc) < limite:
+                continue
+
+            if sala["fase"] == "preguntas":
+                finalizar_por_tiempo(sala)
+                publicar_sala(codigo)
+
+            elif sala["fase"] == "resultado":
+                avanzar_turno(sala)
+                publicar_sala(codigo)
+
+def validar_token(sala, token):
+    if not isinstance(token, str):
+        return None
+    if len(token) != 64:
+        return None
+    if not all(c in "0123456789abcdef" for c in token):
+        return None
+    for jugador in sala["jugadores"]:
+        if secrets.compare_digest(jugador["token"], token):
+            return jugador
+    return None
 
 def autenticar_jugador(sala):
     autorizacion = request.headers.get("Authorization", "")
     if not autorizacion.startswith("Bearer "):
         return None
     token = autorizacion[7:]
-    if len(token) != 64:
-        return None
-    if not all(c in "0123456789abcdef" for c in token):
-        return None
-    for jugador in sala["jugadores"]:
-        if secrets.compare_digest(jugador["token"],token):
-            return jugador
-    return None
+
+    return validar_token(sala,token)
 
 def sala_publica(sala, jugador_id=None):
-    ahora = time.monotonic()
     jugadores_publicos = []
 
     for jugador in sala["jugadores"]:
@@ -57,12 +219,13 @@ def sala_publica(sala, jugador_id=None):
             "id": jugador["id"],
             "nombre": jugador["nombre"],
             "puntaje": jugador["puntaje"],
-            "conectado": (ahora - jugador["ultima_conexion"] <= TIEMPO_DESCONEXION)
+            "conectado": bool(jugador["conexiones"])
         }
 
         if (
             sala["estado"] == "en partida"
             and jugador_id is not None
+            and jugador["id"] == sala["jugador_activo_id"]
             and jugador["id"] != jugador_id
             and "personaje" in jugador
         ):
@@ -74,13 +237,165 @@ def sala_publica(sala, jugador_id=None):
     return {
         "codigo": sala["codigo"],
         "estado": sala["estado"],
+        "fase": sala["fase"],
+
         "ronda": sala["ronda"],
+        "total_rondas": sala["total_rondas"],
+
+        "turno": sala["turno"],
+        "total_turnos": len(sala["orden_turnos"]),
+        "jugador_activo_id": sala["jugador_activo_id"],
+
+        "tiempo_limite": (
+            sala["tiempo_limite"].isoformat()
+            if sala["tiempo_limite"] is not None
+            else None
+        ),
+
+        "hora_servidor": datetime.now(timezone.utc).isoformat(),
+        "duracion_fase": {
+            "preguntas": TIEMPO_PREGUNTAS,
+            "votacion": TIEMPO_VOTACION,
+            "resultado": TIEMPO_RESULTADO
+        }.get(sala["fase"], 0),
+
+        "cantidad_votos": len(sala["votos"]),
+        "ya_voto": jugador_id in sala["votos"],
+        "resultado": sala["resultado"],
+
         "anfitrion": sala["anfitrion"],
         "anfitrion_id": sala["anfitrion_id"],
         "jugadores": jugadores_publicos
     }
 
+def publicar_sala(codigo):
+    sala = salas.get(codigo)
 
+    if sala is None:
+        return
+    for sid, conexion in list(conexiones.items()):
+        if conexion["codigo"] != codigo:
+            continue
+        jugador = next(
+            (j for j in sala["jugadores"]
+             if j["id"] == conexion["jugador_id"]),
+             None
+        )
+
+        if jugador is None:
+            continue
+        socketio.emit(
+            "sala:estado",
+            sala_publica(sala, jugador["id"]),
+            to=sid
+        )
+    
+@socketio.on("sala:entrar")
+def conectar_sala(data):
+    if not isinstance(data, dict):
+        return {"ok": False, "error": "Datos incorrectos"}
+
+    codigo = data.get("codigo", "")
+    token = data.get("token", "")
+
+    if not isinstance(codigo, str):
+        return {"ok": False, "error": "Codigo incorrecto"}
+
+    codigo = codigo.strip().upper()
+    sala = salas.get(codigo)
+
+    if sala is None:
+        return {"ok": False, "error": "La sala no existe."}
+
+    jugador = validar_token(sala,token)
+
+    if jugador is None:
+        return {"ok": False, "error": "No autorizado."}
+
+    if request.sid in conexiones:
+        return {"ok": False, "error": "Conexion ya registrada."}
+
+    conexiones[request.sid] = {
+        "codigo": codigo,
+        "jugador_id": jugador["id"]
+    }
+
+    jugador["conexiones"].add(request.sid)
+
+    join_room(codigo)
+
+    publicar_sala(codigo)
+    
+    return {"ok": True}
+
+@socketio.on("disconnect")
+def desconectar_socket(reason=None):
+    conexion = conexiones.pop(request.sid, None)
+    if conexion is None:
+        return
+    codigo = conexion["codigo"]
+    sala = salas.get(codigo)
+    if sala is None:
+        return
+    jugador = next(
+        (j for j in sala["jugadores"]
+         if j["id"] == conexion["jugador_id"]),
+         None
+    )
+    if jugador is None:
+        return
+    jugador["conexiones"].discard(request.sid)
+    publicar_sala(codigo)
+
+@socketio.on("emoji:enviar")
+def enviar_emoji(data):
+    conexion = conexiones.get(request.sid)
+    if conexion is None:
+        return {"ok":False, "error": "No autorizado."}
+    if not isinstance(data, dict):
+        return {"ok":False, "error": "Datos incorrectos."}
+    simbolo = data.get("emoji")
+    if not isinstance(simbolo, str) or len(simbolo) > 32:
+        return {"ok":False, "error": "Emoji incorrecto."}
+    if not emoji.is_emoji(simbolo):
+        return {"ok":False, "error": "Emoji no valido."}
+    sala = salas.get(conexion["codigo"])
+
+    if sala is None:
+        return {"ok":False, "error": "La sala no existe."}
+
+    jugador = next(
+        (j for j in sala["jugadores"]
+         if j["id"] == conexion["jugador_id"]),
+        None
+    )
+
+    if jugador is None:
+        return {"ok": False, "error": "Jugador no encontrado."}
+
+    ahora = time.monotonic()
+
+    if (
+        jugador["ultimo_emoji"] is not None and ahora - jugador["ultimo_emoji"] < INTERVALO_EMOJIS
+    ):
+        return {
+            "ok": False,
+            "error": "Espera un momento antes de enviar otro emoji."
+        }
+
+    jugador["ultimo_emoji"] = ahora
+    evento = {
+        "id": secrets.token_hex(8),
+        "nombre": jugador["nombre"],
+        "emoji": simbolo
+    }
+    socketio.emit(
+        "emoji:recibir",
+        evento,
+        to=conexion["codigo"]
+    )
+
+    return {"ok": True}
 
 @app.errorhandler(413)
 def solicitud_demasiado_grande(error):
@@ -113,7 +428,21 @@ def create_sala():
     sala = {
         "codigo": codigo,
         "estado": "en espera",
+        "fase": None,
+
         "ronda": 0,
+        "total_rondas": TOTAL_RONDAS,
+
+        "turno": 0,
+        "orden_turnos": [],
+        "jugador_activo_id": None,
+
+        "tiempo_limite": None,
+        "tiempo_restante_preguntas": None,
+
+        "votos": {},
+        "resultado": None,
+
         "anfitrion": nombre,
         "anfitrion_id": jugador["id"],
         "jugadores": [jugador]
@@ -162,6 +491,8 @@ def join_sala(codigo):
 
     sala["jugadores"].append(jugador)
 
+    publicar_sala(codigo)
+
     return {
         **sala_publica(sala),
         "jugador_id": jugador["id"],
@@ -181,32 +512,37 @@ def get_sala(codigo):
     if jugador is None:
         return {"error": "No autorizado para consultar esta sala."}, 401
 
-    jugador["ultima_conexion"] = time.monotonic()
-
     return sala_publica(sala, jugador["id"]), 200
 
 @app.delete('/api/salas/<codigo>/jugadores')
 def leave_sala(codigo):
     codigo = codigo.strip().upper()
     sala = salas.get(codigo)
-
     if sala is None:
         return {"error": "La sala no existe."}, 404
     jugador = autenticar_jugador(sala)
     if jugador is None:
-        return {"error": "Error, no autorizado."}, 401
+        return {"error": "No autorizado."}, 401
     sala["jugadores"].remove(jugador)
+    for sid in list(jugador["conexiones"]):
+        conexiones.pop(sid, None)
+        socketio.server.disconnect(sid, namespace="/")
+
+    jugador["conexiones"].clear()
     if not sala["jugadores"]:
         del salas[codigo]
-    elif jugador["id"] == sala["anfitrion_id"]:
-        ahora = time.monotonic()
-        nuevo_anfitrion = next(
-            (j for j in sala["jugadores"] if ahora - j["ultima_conexion"] <= TIEMPO_DESCONEXION),
-            sala["jugadores"][0]
-        )
-        sala["anfitrion_id"] = nuevo_anfitrion["id"]
-        sala["anfitrion"] = nuevo_anfitrion["nombre"]
-    return {"mensaje": "Has abandonado la sala."}, 200
+    else:
+        if jugador["id"] == sala["anfitrion_id"]:
+            nuevo = next(
+                (j for j in sala["jugadores"] if j["conexiones"]),
+                sala["jugadores"][0]
+            )
+
+            sala["anfitrion_id"] = nuevo["id"]
+            sala["anfitrion"] = nuevo["nombre"]
+
+        publicar_sala(codigo)
+    return{"mensaje": "Has abandonado la sala."}, 200
 
 @app.post('/api/salas/<codigo>/iniciar')
 def iniciar_partida(codigo):
@@ -230,9 +566,7 @@ def iniciar_partida(codigo):
     if len(sala["jugadores"]) < 2:
         return {"error": "Se necesitan al menos 2 jugadores para iniciar la partida."}, 409
 
-    ahora = time.monotonic()
-
-    if any(ahora - j["ultima_conexion"] > TIEMPO_DESCONEXION for j in sala["jugadores"]):
+    if any(not j["conexiones"] for j in sala["jugadores"]):
         return {"error": "Todos los jugadores deben estar conectados para iniciar la partida."}, 409
     
     if len(PERSONAJES) < len(sala["jugadores"]):
@@ -244,49 +578,22 @@ def iniciar_partida(codigo):
         j["personaje"] = personaje
     sala["estado"] = "en partida"
     sala["ronda"] = 1
+
+    sortear_turnos(sala)
+    iniciar_turno(sala)
+    publicar_sala(codigo)
+    socketio.start_background_task(
+        controlar_partida,
+        codigo,
+        sala
+    )
     return {"mensaje": "Partida iniciada correctamente."}, 200
 
 @app.post('/api/salas/<codigo>/rondas')
 def nueva_ronda(codigo):
-    codigo = codigo.strip().upper()
-    sala = salas.get(codigo)
-
-    if sala is None:
-            return {"error": "La sala no existe."}, 404
-    
-    jugador = autenticar_jugador(sala)
-    
-    if jugador is None:
-        return {"error": "No autorizado."}, 401
-    
-    if jugador["id"] != sala["anfitrion_id"]:
-        return {"error": "Solo el anfitrion puede cambiar de ronda."}, 403
-    
-    if sala["estado"] != "en partida":
-        return {"error": "La partida no ha comenzado."}, 409
-    
-    if len(sala["jugadores"]) < 2:
-        return {"error": "Se necesitan al menos 2 jugadores."}, 409
-    
-    ahora = time.monotonic()
-
-    if any(ahora - j["ultima_conexion"] > TIEMPO_DESCONEXION for j in sala["jugadores"]):
-        return {"error": "Todos los jugadores deben estar conectados."}, 409
-
-    anteriores = [j["personaje"] for j in sala["jugadores"]]
-
-    while True:
-        personajes = random.sample(PERSONAJES, len(sala["jugadores"]))
-
-        if all(nuevo != anterior for nuevo, anterior in zip(personajes, anteriores)):
-            break
-
-    for j, personaje in zip(sala["jugadores"], personajes):
-        j["personaje"] = personaje
-
-    sala["ronda"] += 1
-
-    return sala_publica(sala, jugador["id"]), 200
+    return {
+        "error": "Las rondas se gestionan automaticamente."
+    }, 409
 
 @app.get('/api/salas/<codigo>/jugadores/<jugador_id>/imagen')
 def obtener_imagen(codigo, jugador_id):
@@ -306,6 +613,9 @@ def obtener_imagen(codigo, jugador_id):
 
     if jugador["id"] == jugador_id:
         return {"error": "No puedes ver tu propio personaje."}, 403
+
+    if jugador_id != sala["jugador_activo_id"]:
+        return {"error": "El jugador no tiene el turno activo."}, 403    
     
     objetivo = next(
         (j for j in sala["jugadores"] if j["id"] == jugador_id),
@@ -324,4 +634,4 @@ def obtener_imagen(codigo, jugador_id):
     return respuesta
 
 if __name__ == '__main__':
-    app.run(port=5001, debug=True)
+    socketio.run(app, port=5001, debug=True)
