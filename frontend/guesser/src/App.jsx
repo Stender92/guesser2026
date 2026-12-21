@@ -179,6 +179,103 @@ function App() {
       }
     }
 
+    function solicitarAcierto() {
+      if (!socket.connected) {
+        setError("No hay conexion con el servidor.")
+        return;
+      }
+
+      setError("");
+      socket.timeout(5000).emit(
+        "acierto:pedir",
+        (error, respuesta) => {
+          if (error) {
+            setError("No se pudo solicitar la votacion.");
+            return;
+          }
+          if (!respuesta?.ok) {
+            setError(respuesta?.error || "Error al solicitar la votacion.")
+          }
+        }
+      )
+    }
+
+    function votarAcierto(voto) {
+      if (!socket.connected) {
+        setError("No hay conexion con el servidor.");
+        return;
+      }
+      setError("");
+
+      socket.timeout(5000).emit(
+        "acierto:votar",
+        { voto },
+        (error, respuesta) => {
+          if (error) {
+            setError("No se pudo enviar el voto.");
+            return;
+          }
+          if (!respuesta?.ok) {
+            setError(respuesta?.error || "Error al votar.");
+          }
+        }
+      )
+    }
+
+    function cancelarAcierto() {
+      if (!socket.connected) {
+        setError("No hay conexion con el servidor.");
+        return;
+      }
+      setError("");
+
+      socket.timeout(5000).emit(
+        "acierto:cancelar",
+        (error, respuesta) => {
+          if (error) {
+            setError("No se pudo cancelar la votacion.");
+            return;
+          }
+          if (!respuesta?.ok) {
+            setError(respuesta?.error || "Error al cancelar.");
+          }
+        }
+      )
+    }
+
+function finalizarPartida() {
+  if (!socket.connected) {
+    setError("No hay conexión con el servidor.");
+    return;
+  }
+
+  const confirmado = window.confirm(
+    "¿Estás seguro de que deseas finalizar la partida?\n\n" +
+    "Se conservarán los puntos obtenidos y se mostrará " +
+    "la clasificación final."
+  );
+
+  if (!confirmado) {
+    return;
+  }
+
+  setError("");
+
+  socket.timeout(5000).emit(
+    "partida:finalizar",
+    (error, respuesta) => {
+      if (error) {
+        setError("No se pudo finalizar la partida.");
+        return;
+      }
+
+      if (!respuesta?.ok) {
+        setError(respuesta?.error || "Error al finalizar la partida.");
+      }
+    }
+  );
+}
+
     function enviarEmoji(emoji) {
       if(!socket.connected) {
         setError("No hay conexión con el servidor.");
@@ -301,6 +398,18 @@ useEffect(() => {
 
       const esMiTurno = sala.jugador_activo_id === jugadorId;
 
+      const ranking = sala.ranking ?? [];
+
+      const ganadores = ranking.filter(
+        jugador => jugador.posicion === 1
+      );
+
+      const medallas = {
+        1: "🥇",
+        2: "🥈",
+        3: "🥉"
+      };
+
       return (
         <section id="center" className="sala-guesser">
           <header className="cabecera-sala">
@@ -327,73 +436,205 @@ useEffect(() => {
                 duracion={sala.duracion_fase}
               />
               {sala.fase === "resultado" ? (
-                <div className="resultado-turno">
-                  <h2>⏰ Tiempo agotado</h2>
+              <div className="resultado-turno">
 
-                  <p>
-                    {esMiTurno
-                      ? "No lograste adivinar tu personaje."
-                      : `${jugadorActivo?.nombre} no logró adivinar.`}
-                  </p>
+                {sala.resultado?.tipo === "tiempo_agotado" ? (
+                  <>
+                    <h2>Tiempo agotado!</h2>
 
-                  <strong>+0 puntos</strong>
+                    <p>
+                      {esMiTurno
+                        ? "No lograste adivinar tu personaje."
+                        : `${jugadorActivo?.nombre} no logró adivinar.`}
+                    </p>
+
+                    <strong>+0 puntos</strong>
+                  </>
+                ) : (
+                  <>
+                    <h2 className={
+                      sala.resultado?.acierto
+                        ? "resultado-correcto"
+                        : "resultado-incorrecto"
+                    }>
+                      {sala.resultado?.acierto
+                        ? "¡Acertó!"
+                        : "Falló"}
+                    </h2>
+
+                    <p>
+                      {sala.resultado?.acierto
+                        ? `${jugadorActivo?.nombre} adivinó su personaje.`
+                        : `${jugadorActivo?.nombre} no obtuvo la mayoría necesaria.`}
+                    </p>
+
+                    <p>
+                      {sala.resultado?.votos_si} votos a favor
+                    </p>
+
+                    <p>
+                      {sala.resultado?.votos_no} votos en contra
+                    </p>
+                    <strong className={
+                      sala.resultado?.acierto
+                      ? "puntos-ganados"
+                      : "puntos-perdidos"
+                    }>
+                      +{sala.resultado?.puntos ?? 0}
+                      {sala.resultado?.puntos === 1 ? " punto": " puntos"}
+                    </strong>
+                  </>
+                )}
+
+              </div>
+            ) : (
+              <h2>
+                {esMiTurno
+                  ? "¡Es tu turno!"
+                  : `Turno de ${jugadorActivo?.nombre ?? "..."}`}
+              </h2>
+            )}
+
+            {jugadorActivo && sala.fase !== "resultado" && (
+              <>
+                <div className="retrato-turno">
+                  {esMiTurno ? (
+                    <span>?</span>
+                  ) : (
+                    jugadorActivo.personaje && (
+                      <ImagenPersonaje
+                        key={`${sala.ronda}-${jugadorActivo.id}`}
+                        codigo={sala.codigo}
+                        jugadorId={jugadorActivo.id}
+                        token={token}
+                        ronda={sala.ronda}
+                      />
+                    )
+                  )}
                 </div>
-              ) : (
-                <h2>
-                  {esMiTurno
-                    ? "🎯 ¡Es tu turno!"
-                    : `🎯 Turno de ${jugadorActivo?.nombre ?? "..."}`}
-                </h2>
-              )}
-              {jugadorActivo && sala.fase !== "resultado" && (
-                <>
-                  <div className="retrato-turno">
-                    {esMiTurno ? (
-                      <span>?</span>
-                    ) : (
-                      jugadorActivo.personaje && (
-                        <ImagenPersonaje
-                          key={`${sala.ronda}-${jugadorActivo.id}`}
-                          codigo={sala.codigo}
-                          jugadorId={jugadorActivo.id}
-                          token={token}
-                          ronda={sala.ronda}
-                        />
-                      )
-                    )}
-                  </div>
-
                   <strong className="identidad-turno">
                     {esMiTurno
                       ? "¿Quién soy?"
                       : jugadorActivo.personaje?.nombre}
                   </strong>
+                  {sala.fase === "preguntas" && (
+                    <>
+                      <p>
+                        {esMiTurno
+                          ? "Haz preguntas para descubrir tu personaje."
+                          : "Ayuda al jugador a descubrir su identidad."}
+                      </p>
+                      {esMiTurno && (
+                        <button
+                          className="boton-acierto"
+                          onClick={solicitarAcierto}
+                          disabled={sala.solicitudes_restantes <= 0}
+                        >
+                          Creo que le achunté ({sala.solicitudes_restantes}/{sala.max_solicitudes})
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {sala.fase === "votacion" && (
+                    <div className='panel-votacion'>
+                      <h3>Votacion en curso</h3>
+                      <p>
+                        {esMiTurno
+                          ? "Esperando la votacion de los demas jugadores."
+                          : `${jugadorActivo.nombre} cree que le achuntó.`
+                        }
+                      </p>
+                      <p className='contador-votos'>
+                        Votos recibidos: {sala.cantidad_votos} / {sala.jugadores.length - 1}
+                      </p>
+                      {esMiTurno && sala.solicitudes_restantes > 0 && (
+                        <button
+                          className="boton-cancelar"
+                          onClick={cancelarAcierto}
+                        >
+                          ↩ Cancelar solicitud
+                        </button>
+                      )}
 
-                  <p>
-                    {esMiTurno
-                      ? "Haz preguntas para descubrir tu personaje."
-                      : "Ayuda al jugador a descubrir su identidad."}
-                  </p>
+                      {esMiTurno && sala.solicitudes_restantes === 0 && (
+                        <p>Última solicitud. No se puede cancelar.</p>
+                      )}
+                      {!esMiTurno && !sala.ya_voto && (
+                        <div className='botones-votacion'>
+                          <button
+                            className='voto-si'
+                            onClick={() => votarAcierto(true)}
+                          >
+                            Si, le achuntó!
+                          </button>
+                          <button
+                            className='voto-no'
+                            onClick={() => votarAcierto(false)}
+                          >
+                            No, no le achuntó.
+                          </button>
+                        </div>
+                      )}
+                      {!esMiTurno && sala.ya_voto && (
+                            <p className="voto-registrado">
+                              ✓ Tu voto ha sido registrado.
+                            </p>
+                          )}
+                    </div>
+                  )}
                 </>
               )}
 
             </article>
             ) : sala.estado === "finalizada" ? (
-              <article className="tarjeta-turno">
+              <article className="tarjeta-turno ranking-final">
                 <h2>🏆 Partida finalizada</h2>
 
                 <p>
                   Rondas jugadas: {sala.ronda}
                 </p>
 
-                <p>
-                  Gracias por jugar a GUESSER.
-                </p>
+                {ganadores.length === 1 && (
+                  <h3 className='texto-ganador'>
+                    🎉 ¡{ganadores[0].nombre} ha ganado!
+                  </h3>
+                )}
+              {ganadores.length > 1 && (
+                <>
+                  <h3 className='texto-ganador'>
+                    ¡Empate!
+                  </h3>
+                  <p>
+                    {ganadores.map(jugador => jugador.nombre).join(", ")}
+                  </p>
+                </>
+              )}
+              <h3>Clasificacion final</h3>
+              <div className='lista-ranking'>
+                {ranking.map(jugador => (
+                  <div
+                    key={jugador.id}
+                    className={`fila-ranking puesto-${jugador.posicion}`}
+                  >
+                    <span className='posicion-ranking'>
+                      {medallas[jugador.posicion] ?? `${jugador.posicion}.°`}
+                    </span>
+                    <span className='nombre-ranking'>
+                      {jugador.nombre}
+                      {jugador.id === jugadorId && " (Tú)"}
+                    </span>
+
+                    <strong className='puntaje-ranking'>
+                      {jugador.puntaje} pts
+                    </strong>
+                  </div>
+                ))}
+              </div>
               </article>
             ) : (
               <h2>Sala de espera</h2>
             )}
-
+          {sala.estado !== "finalizado" && (
           <section className="participantes">
             <h3>Jugadores: {sala.jugadores.length}/10</h3>
 
@@ -424,11 +665,13 @@ useEffect(() => {
                           ? "Finalizado"
                           : activo && sala.fase === "resultado"
                             ? "Turno terminado"
-                            : activo
-                              ? "Adivinando"
-                              : sala.estado === "en partida"
-                                ? "Esperando"
-                                : "Conectado"}
+                            : activo && sala.fase === "votacion"
+                              ? "En votacion"
+                              : activo
+                                ? "Adivinando"
+                                : sala.estado === "en partida"
+                                  ? "Esperando"
+                                  : "Conectado"}
                     </span>
 
                     <strong className="puntaje-jugador">
@@ -441,6 +684,7 @@ useEffect(() => {
             </ul>
 
           </section>
+        )}
           {sala.anfitrion_id === jugadorId &&
           sala.estado === "en espera" && (
             <button 
@@ -449,8 +693,19 @@ useEffect(() => {
             }
             >Iniciar partida</button>
           )}
+          {sala.anfitrion_id === jugadorId &&
+            sala.estado === "en partida" && (
+              <button
+                className='boton-finalizar'
+                onClick={finalizarPartida}
+              >
+                Finalizar partida
+              </button>
+            )}
           <button onClick={salirSala}>Salir de la sala</button>
-          <SelectorEmoji enviarEmoji={enviarEmoji}/>
+          {sala.estado !== "finalizada" && (
+            <SelectorEmoji enviarEmoji={enviarEmoji}/>
+          )}
           {emojis.map(e => (
             <div
               key={e.id}

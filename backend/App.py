@@ -35,6 +35,7 @@ TOTAL_RONDAS = 3
 TIEMPO_PREGUNTAS = 90
 TIEMPO_VOTACION = 15
 TIEMPO_RESULTADO = 5
+MAX_SOLICITUDES = 3
 
 def validar_nombre(nombre):
     if not isinstance(nombre, str):
@@ -72,6 +73,7 @@ def iniciar_turno(sala):
     ]
 
     sala["fase"] = "preguntas"
+    sala["solicitudes_usadas"] = 0
     sala["votos"] = {}
     sala["resultado"] = None
     sala["tiempo_restante_preguntas"] = None
@@ -79,6 +81,51 @@ def iniciar_turno(sala):
     sala["tiempo_limite"] = (
         datetime.now(timezone.utc)
         + timedelta(seconds=TIEMPO_PREGUNTAS)
+    )
+
+def resolver_votacion(sala):
+    if sala["fase"] != "votacion":
+        return
+    total_votantes = len(sala["jugadores"]) - 1
+
+    votos_si = sum(
+        1 for voto in sala["votos"].values() if voto
+    )
+
+    votos_no = len(sala["votos"]) - votos_si
+
+    mayoria = (total_votantes // 2) + 1
+
+    acierto = votos_si >= mayoria
+
+    puntos = 0
+
+    if acierto:
+        jugador_activo = next(
+            (j for j in sala["jugadores"]
+             if j["id"] == sala["jugador_activo_id"]),
+             None
+        )
+
+        if jugador_activo is not None:
+            jugador_activo["puntaje"] += 1
+            puntos = 1
+
+    sala["fase"] = "resultado"
+
+    sala["resultado"] = {
+        "tipo": "votacion",
+        "jugador_id": sala["jugador_activo_id"],
+        "acierto": acierto,
+        "votos_si": votos_si,
+        "votos_no": votos_no,
+        "total_votantes": total_votantes,
+        "puntos": puntos
+    }
+
+    sala["tiempo_limite"] = (
+        datetime.now(timezone.utc)
+        + timedelta(seconds=TIEMPO_RESULTADO)
     )
 
 def finalizar_por_tiempo(sala):
@@ -98,7 +145,34 @@ def finalizar_por_tiempo(sala):
         + timedelta(seconds=TIEMPO_RESULTADO)
     )
 
+def generar_ranking(sala):
+    jugadores = sorted(
+        sala["jugadores"],
+        key=lambda jugador : jugador["puntaje"],
+        reverse=True
+    )
+
+    ranking = []
+    puntaje_anterior = None
+    posicion = 0
+
+    for indice, jugador in enumerate(jugadores):
+        if jugador["puntaje"] != puntaje_anterior:
+            posicion = indice + 1
+
+        ranking.append({
+            "id": jugador["id"],
+            "nombre": jugador["nombre"],
+            "puntaje": jugador["puntaje"],
+            "posicion": posicion
+        })
+
+        puntaje_anterior = jugador["puntaje"]
+
+    return ranking
+
 def finalizar_partida(sala):
+    sala["ranking"] = generar_ranking(sala)
     sala["estado"] = "finalizada"
     sala["fase"] = None
     sala["jugador_activo_id"] = None
@@ -187,6 +261,10 @@ def controlar_partida(codigo, sala_original):
                 finalizar_por_tiempo(sala)
                 publicar_sala(codigo)
 
+            elif sala["fase"] == "votacion":
+                resolver_votacion(sala)
+                publicar_sala(codigo)
+
             elif sala["fase"] == "resultado":
                 avanzar_turno(sala)
                 publicar_sala(codigo)
@@ -262,10 +340,13 @@ def sala_publica(sala, jugador_id=None):
         "cantidad_votos": len(sala["votos"]),
         "ya_voto": jugador_id in sala["votos"],
         "resultado": sala["resultado"],
+        "ranking": sala["ranking"],
 
         "anfitrion": sala["anfitrion"],
         "anfitrion_id": sala["anfitrion_id"],
-        "jugadores": jugadores_publicos
+        "jugadores": jugadores_publicos,
+        "solicitudes_restantes": MAX_SOLICITUDES - sala["solicitudes_usadas"],
+        "max_solicitudes": MAX_SOLICITUDES,
     }
 
 def publicar_sala(codigo):
@@ -346,6 +427,181 @@ def desconectar_socket(reason=None):
         return
     jugador["conexiones"].discard(request.sid)
     publicar_sala(codigo)
+
+@socketio.on("acierto:pedir")
+def pedir_acierto():
+    with bloqueo_salas:
+        conexion = conexiones.get(request.sid)
+
+        if conexion is None:
+            return {"ok": False, "error": "No autorizado."}
+        codigo = conexion["codigo"]
+        sala = salas.get(codigo)
+
+        if sala is None:
+            return {"ok": False, "error": "La sala no existe."}
+        if sala["estado"] != "en partida":
+            return {"ok": False, "error": "La partida no esta activa."}
+        if sala["fase"] != "preguntas":
+            return {"ok": False, "error": "No puedes solicitar votacion ahora."}
+        if conexion["jugador_id"] != sala["jugador_activo_id"]:
+            return {"ok": False, "error": "No es tu turno."}
+        if sala ["solicitudes_usadas"] >= MAX_SOLICITUDES:
+            return {
+                "ok": False,
+                "error": "Has agotado tus solicitudes de acierto."
+            }
+        ahora = datetime.now(timezone.utc)
+
+        if ahora >= sala["tiempo_limite"]:
+            return {"ok": False, "error": "Se acabo el tiempo."}
+
+        sala["tiempo_restante_preguntas"] = (
+            sala["tiempo_limite"] - ahora
+        ).total_seconds()
+
+        sala["solicitudes_usadas"] += 1
+        sala["fase"] = "votacion"
+        sala["votos"] = {}
+
+        sala["tiempo_limite"] = (
+            ahora + timedelta(seconds=TIEMPO_VOTACION)
+        )
+
+        publicar_sala(codigo)
+        return {"ok": True}
+
+@socketio.on("acierto:votar")
+def votar_acierto(data):
+    with bloqueo_salas:
+        conexion = conexiones.get(request.sid)
+        if conexion is None:
+            return {"ok": False, "error": "No autorizado."}
+        if not isinstance(data, dict):
+            return {"ok": False, "error": "Datos incorrectos."}
+
+        voto = data.get("voto")
+
+        if not isinstance(voto, bool):
+            return {"ok": False, "error": "Voto incorrecto."}
+
+        codigo = conexion["codigo"]
+        jugador_id = conexion["jugador_id"]
+
+        sala= salas.get(codigo)
+
+        if sala is None:
+            return {"ok": False, "error": "La sala no existe."}
+        if sala["estado"] != "en partida":
+            return {"ok": False, "error": "La partida no está activa."}
+
+        if sala["fase"] != "votacion":
+            return {"ok": False, "error": "No hay una votación activa."}
+
+        if jugador_id == sala["jugador_activo_id"]:
+            return {"ok": False, "error": "No puedes votar por ti mismo."}
+
+        if jugador_id in sala["votos"]:
+            return {"ok": False, "error": "Ya has votado."}
+
+        if datetime.now(timezone.utc) >= sala["tiempo_limite"]:
+            return {"ok": False, "error": "La votacion a terminado."}
+
+        sala["votos"][jugador_id] = voto
+
+        total_votantes = len(sala["jugadores"]) - 1
+
+        if len(sala["votos"]) >= total_votantes:
+            resolver_votacion(sala)
+
+        publicar_sala(codigo)
+
+        return {"ok": True}
+
+@socketio.on("acierto:cancelar")
+def cancelar_acierto():
+    with bloqueo_salas:
+        conexion = conexiones.get(request.sid)
+
+        if conexion is None:
+            return {"ok": False, "error": "No autorizado."}
+
+        codigo = conexion["codigo"]
+        sala = salas.get(codigo)
+
+        if sala is None:
+            return {"ok": False, "error": "La sala no existe."}
+
+        if sala["estado"] != "en partida":
+            return {"ok": False, "error": "La partida no está activa."}
+
+        if sala["fase"] != "votacion":
+            return {"ok": False, "error": "No hay una votación activa."}
+
+        if conexion["jugador_id"] != sala["jugador_activo_id"]:
+            return {"ok": False, "error": "Solo el jugador activo puede cancelar."}
+
+        ahora = datetime.now(timezone.utc)
+
+        if ahora >= sala["tiempo_limite"]:
+            return {"ok": False, "error": "La votación ha terminado."}
+
+        restante = sala["tiempo_restante_preguntas"]
+
+        if restante is None or restante <= 0:
+            return {"ok": False, "error": "No queda tiempo disponible."}
+
+        sala["fase"] = "preguntas"
+        sala["votos"] = {}
+        sala["resultado"] = None
+
+        if sala["solicitudes_usadas"] >= MAX_SOLICITUDES:
+            return {
+                "ok": False,
+                "error": "No puedes cancelar tu ultima solicitud."
+            }
+
+        sala["tiempo_limite"] = (
+            ahora + timedelta(seconds=restante)
+        )
+
+        sala["tiempo_restante_preguntas"] = None
+
+        publicar_sala(codigo)
+
+        return {"ok": True}
+
+@socketio.on("partida:finalizar")
+def cerrar_partida():
+     with bloqueo_salas:
+        conexion = conexiones.get(request.sid)
+
+        if conexion is None:
+            return {"ok": False, "error": "No autorizado."}
+
+        codigo = conexion["codigo"]
+        sala = salas.get(codigo)
+
+        if sala is None:
+            return {"ok": False, "error": "La sala no existe."}
+
+        if conexion["jugador_id"] != sala["anfitrion_id"]:
+            return {
+                "ok": False,
+                "error": "Solo el anfitrión puede finalizar la partida."
+            }
+
+        if sala["estado"] != "en partida":
+            return {
+                "ok": False,
+                "error": "No hay una partida activa."
+            }
+
+        finalizar_partida(sala)
+
+        publicar_sala(codigo)
+
+        return {"ok": True}
 
 @socketio.on("emoji:enviar")
 def enviar_emoji(data):
@@ -442,10 +698,13 @@ def create_sala():
 
         "votos": {},
         "resultado": None,
+        "ranking": [],
 
         "anfitrion": nombre,
         "anfitrion_id": jugador["id"],
-        "jugadores": [jugador]
+        "jugadores": [jugador],
+
+        "solicitudes_usadas": 0,
     }
 
     salas[codigo] = sala
