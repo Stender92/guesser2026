@@ -793,3 +793,220 @@ button.boton-finalizar:hover {
   background: #b91c1c;
   box-shadow: 0 0 16px rgba(220, 38, 38, 0.3);
 }
+
+#center .participantes .boton-ceder {
+  grid-column: 1 / -1;
+  justify-self: end;
+
+  width: auto;
+  max-width: none;
+  margin: 0;
+  padding: 7px 14px;
+
+  background: rgba(250, 204, 21, 0.08);
+  border: 1px solid rgba(250, 204, 21, 0.35);
+  border-radius: 8px;
+
+  color: #facc15;
+  font-size: 13px;
+  font-weight: 600;
+
+  cursor: pointer;
+}
+
+#center .participantes .boton-ceder:hover {
+  background: rgba(250, 204, 21, 0.18);
+  border-color: #facc15;
+  box-shadow: 0 0 12px rgba(250, 204, 21, 0.15);
+  transform: none;
+}
+
+.informacion-sala {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.acciones-compartir {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.acciones-compartir button {
+  width: auto;
+  margin: 0;
+  padding: 8px 14px;
+
+  background: #191e30;
+  border: 1px solid #424b68;
+  border-radius: 8px;
+
+  color: #e2e8f0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.acciones-compartir button:hover {
+  background: #30274c;
+  border-color: #a78bfa;
+}
+
+.informacion-sala .mensaje-copia {
+  color: #4ade80;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+@media (max-width: 600px) {
+  .cabecera-sala {
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .informacion-sala {
+    align-items: center;
+  }
+
+  .acciones-compartir {
+    justify-content: center;
+  }
+}
+
+.panel-colecciones {
+  width: 100%;
+  padding: 24px;
+  box-sizing: border-box;
+
+  background: #191e30;
+  border: 1px solid #343b53;
+  border-radius: 18px;
+
+  margin-bottom: 24px;
+}
+
+.panel-colecciones h3 {
+  color: #f1f5f9;
+  font-size: 21px;
+  margin: 0 0 10px;
+}
+
+.descripcion-colecciones {
+  color: #a5aec6;
+  font-size: 14px;
+  margin-bottom: 20px;
+}
+
+.lista-colecciones {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.lista-colecciones .tarjeta-coleccion {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+
+  width: 100%;
+  max-width: none;
+  min-height: 170px;
+  margin: 0;
+  padding: 18px 10px;
+
+  background: #101424;
+  border: 2px solid #343b53;
+  border-radius: 14px;
+
+  color: #e2e8f0;
+  cursor: pointer;
+
+  transition: background 0.2s, border-color 0.2s,
+              transform 0.2s;
+}
+
+.lista-colecciones .tarjeta-coleccion:hover:not(:disabled) {
+  background: #292341;
+  border-color: #a78bfa;
+  transform: translateY(-3px);
+}
+
+.lista-colecciones .tarjeta-coleccion.coleccion-activa {
+  background: rgba(121, 85, 221, 0.18);
+  border-color: #a78bfa;
+}
+
+.lista-colecciones .tarjeta-coleccion:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+.icono-coleccion {
+  font-size: 38px;
+}
+
+.tarjeta-coleccion strong {
+  font-size: 17px;
+}
+
+.cantidad-coleccion {
+  color: #a5aec6;
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.estado-coleccion {
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.coleccion-activa .estado-coleccion {
+  color: #c4b5fd;
+  font-weight: 600;
+}
+
+.panel-colecciones .total-personajes {
+  color: #c4b5fd;
+  font-size: 16px;
+  font-weight: 600;
+  margin: 20px 0 0;
+}
+
+@media (max-width: 600px) {
+  .lista-colecciones {
+    grid-template-columns: 1fr;
+  }
+
+  .lista-colecciones .tarjeta-coleccion {
+    min-height: 135px;
+  }
+
+  .panel-colecciones {
+    padding: 16px;
+  }
+}
+
+.aviso-desconexion {
+  background: rgba(245, 158, 11, 0.10);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-radius: 12px;
+  padding: 16px;
+  margin: 16px 0;
+  text-align: center;
+}
+
+.aviso-desconexion strong {
+  color: #fbbf24;
+  font-size: 17px;
+}
+
+.aviso-desconexion p {
+  color: #fcd34d;
+  font-size: 14px;
+  margin: 8px 0 0;
+}

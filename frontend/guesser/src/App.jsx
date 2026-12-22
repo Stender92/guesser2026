@@ -13,26 +13,54 @@ const socket = io ({
 
 function App() {
   const [nombre, setNombre] = useState('');
-  const [codigo, setCodigo] = useState('');
+  const [codigo, setCodigo] = useState(() => {
+    const parametros = new URLSearchParams(window.location.search);
+    const codigoURL = parametros.get("sala")?.trim().toUpperCase();
+
+    return /^[A-Z0-9]{4}$/.test(codigoURL ?? "")
+    ? codigoURL
+    : "";
+  });
   const [sala, setSala] = useState(null);
   const [token, setToken] = useState("");
   const [jugadorId, setJugadorId] = useState("");
   const [error, setError] = useState("");
+  const [mensajeCopia, setMensajeCopia] = useState("");
+  const [cambiandoColecciones, setCambiandoColecciones] = useState(false);
   const [emojis, setEmojis] = useState([]);
 
+  function claveSesion(codigoSala, nombreJugador) {
+  return `guesser_${codigoSala.toUpperCase()}_${nombreJugador.trim().toLowerCase()}`;
+}
+
   function guardarSala(datos) {
-    const {token, jugador_id, ...datosSala} = datos;
+  const { token, jugador_id, ...datosSala } = datos;
 
-    sessionStorage.setItem("guesser_sesion", JSON.stringify({
-      codigo: datosSala.codigo,
-      token: token,
-      jugador_id: jugador_id
-    }));
+  const jugador = datosSala.jugadores.find(
+    j => j.id === jugador_id
+  );
 
-    setSala(datosSala);
-    setToken(token);
-    setJugadorId(jugador_id);
-  }
+  const sesion = {
+    codigo: datosSala.codigo,
+    token,
+    jugador_id,
+    nombre: jugador.nombre
+  };
+
+  sessionStorage.setItem(
+    "guesser_sesion",
+    JSON.stringify(sesion)
+  );
+
+  localStorage.setItem(
+    claveSesion(datosSala.codigo, jugador.nombre),
+    JSON.stringify(sesion)
+  );
+
+  setSala(datosSala);
+  setToken(token);
+  setJugadorId(jugador_id);
+}
 
   async function crearSala() {
     setError("");
@@ -58,28 +86,138 @@ function App() {
     }
   }
 
-    async function unirseSala() {
-      setError("");
+  async function intentarReconexion(codigoSala) {
+  const clave = claveSesion(codigoSala, nombre);
 
-      try {
-        const respuesta = await fetch(`/api/salas/${codigo.trim().toUpperCase()}/jugadores`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({nombre})
-        });
-        const datos = await respuesta.json();
+  const guardado = localStorage.getItem(clave);
 
-        if (respuesta.ok) {
-          guardarSala(datos);
-        } else {
-          setError(datos.error);
-        }
-      } catch (error) {
-        setError("No se pudo conectar con el servidor.");
+  if (!guardado) {
+    return false;
+  }
+
+  const sesion = JSON.parse(guardado);
+
+  const respuesta = await fetch(
+    `/api/salas/${codigoSala}`,
+    {
+      headers: {
+        Authorization: `Bearer ${sesion.token}`
       }
     }
+  );
+
+  if (respuesta.status === 401 || respuesta.status === 404) {
+    localStorage.removeItem(clave);
+    return false;
+  }
+
+  if (!respuesta.ok) {
+    throw new Error("No se pudo recuperar la partida.");
+  }
+
+  const datos = await respuesta.json();
+
+  const jugador = datos.jugadores.find(
+    j => j.id === sesion.jugador_id
+  );
+
+  if (!jugador) {
+    localStorage.removeItem(clave);
+    return false;
+  }
+
+  guardarSala({
+    ...datos,
+    token: sesion.token,
+    jugador_id: sesion.jugador_id
+  });
+
+  return true;
+}
+
+async function intentarReconexion(codigoSala) {
+  const clave = claveSesion(codigoSala, nombre);
+
+  const guardado = localStorage.getItem(clave);
+
+  if (!guardado) {
+    return false;
+  }
+
+  const sesion = JSON.parse(guardado);
+
+  const respuesta = await fetch(
+    `/api/salas/${codigoSala}`,
+    {
+      headers: {
+        Authorization: `Bearer ${sesion.token}`
+      }
+    }
+  );
+
+  if (respuesta.status === 401 || respuesta.status === 404) {
+    localStorage.removeItem(clave);
+    return false;
+  }
+
+  if (!respuesta.ok) {
+    throw new Error("No se pudo recuperar la partida.");
+  }
+
+  const datos = await respuesta.json();
+
+  const jugador = datos.jugadores.find(
+    j => j.id === sesion.jugador_id
+  );
+
+  if (!jugador) {
+    localStorage.removeItem(clave);
+    return false;
+  }
+
+  guardarSala({
+    ...datos,
+    token: sesion.token,
+    jugador_id: sesion.jugador_id
+  });
+
+  return true;
+}
+
+async function unirseSala() {
+  setError("");
+
+  try {
+    const codigoSala = codigo.trim().toUpperCase();
+
+    if (await intentarReconexion(codigoSala)) {
+      return;
+    }
+
+    const respuesta = await fetch(
+      `/api/salas/${codigoSala}/jugadores`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ nombre })
+      }
+    );
+
+    const datos = await respuesta.json();
+
+    if (respuesta.ok) {
+      guardarSala(datos);
+    } else {
+      setError(datos.error);
+    }
+
+  } catch (error) {
+    console.error(error);
+    setError("No se pudo conectar con el servidor.");
+  }
+}
 
     async function actualizarSala() {
       try {
@@ -111,7 +249,22 @@ function App() {
         });
 
         if (respuesta.ok || respuesta.status === 404 || respuesta.status === 401) {
+          const jugadorActual = sala.jugadores.find(
+            jugador => jugador.id === jugadorId
+          );
+
+          if (jugadorActual) {
+            localStorage.removeItem(
+              claveSesion(sala.codigo, jugadorActual.nombre)
+            );
+          }
           sessionStorage.removeItem("guesser_sesion");
+          window.history.replaceState(
+            null,
+            "",
+            window.location.pathname
+          );
+          setMensajeCopia("");
           setSala(null);
           setToken("");
           setJugadorId("");
@@ -276,68 +429,186 @@ function finalizarPartida() {
   );
 }
 
-    function enviarEmoji(emoji) {
-      if(!socket.connected) {
-        setError("No hay conexión con el servidor.");
+function cederAnfitrion(jugador) {
+  if (!socket.connected) {
+    setError("No hay conexión con el servidor.");
+    return;
+  }
+
+  const confirmado = window.confirm(
+    `¿Deseas ceder el rol de anfitrión a ${jugador.nombre}?\n\n` +
+    "Perderás los permisos de administración de la sala."
+  );
+
+  if (!confirmado) {
+    return;
+  }
+
+  setError("");
+
+  socket.timeout(5000).emit(
+    "sala:ceder",
+    { jugador_id: jugador.id },
+    (error, respuesta) => {
+      if (error) {
+        setError("No se pudo transferir el rol de anfitrión.");
         return;
       }
 
-      setError("");
-
-      socket.timeout(5000).emit(
-        "emoji:enviar",
-        { emoji },
-        (error, respuesta) => {
-          if (error) {
-            setError("No se pudo enviar el emoji.");
-            return;
-          }
-
-          if(!respuesta?.ok) {
-            setError(respuesta?.error || "Error al enviar el emoji.");
-          }
-        }
-      );
+      if (!respuesta?.ok) {
+        setError(
+          respuesta?.error || "Error al transferir el rol."
+        );
+      }
     }
+  );
+}
 
-    useEffect(() => {
-      async function recuperarSesion() {
-        try {
-          const guardado = sessionStorage.getItem("guesser_sesion");
+async function copiarTexto(texto, mensaje) {
+  try {
+    await navigator.clipboard.writeText(texto);
 
-          if (!guardado) {
-            return;
-          }
+    setError("");
+    setMensajeCopia(mensaje);
 
-          const sesion = JSON.parse(guardado);
+  } catch {
+    setError("No se pudo copiar al portapapeles.");
+  }
+}
 
-          const respuesta = await fetch(`/api/salas/${sesion.codigo}`, {
-            headers: {
-              'Authorization': `Bearer ${sesion.token}`
-            }
-          });
+function copiarCodigo() {
+  copiarTexto(sala.codigo, "Código copiado");
+}
 
-          if (respuesta.status === 401 || respuesta.status === 404) {
-            sessionStorage.removeItem("guesser_sesion");
-            return;
-          }
+function copiarEnlace() {
+  const enlace = new URL(
+    window.location.pathname,
+    window.location.origin
+  );
 
-          const datos = await respuesta.json();
+  enlace.searchParams.set("sala", sala.codigo);
 
-          if(respuesta.ok) {
-            setSala(datos);
-            setToken(sesion.token);
-            setJugadorId(sesion.jugador_id);
-            setError("");
-          } else {
-            setError(datos.error);
-          }
-        } catch(error) {
-          console.error(error);
-          setError("No se pudo recuperar la sesion.");
+  copiarTexto(enlace.toString(), "Enlace copiado");
+}
+
+function cambiarColeccion(id) {
+  if (!socket.connected) {
+    setError("No hay conexión con el servidor.");
+    return;
+  }
+
+  if (sala.anfitrion_id !== jugadorId || cambiandoColecciones) {
+    return;
+  }
+
+  const actuales = sala.colecciones;
+
+  const nuevas = actuales.includes(id)
+    ? actuales.filter(clave => clave !== id)
+    : [...actuales, id];
+
+  if (nuevas.length === 0) {
+    setError("Debes seleccionar al menos una colección.");
+    return;
+  }
+
+  setError("");
+  setCambiandoColecciones(true);
+
+  socket.timeout(5000).emit(
+    "colecciones:cambiar",
+    { colecciones: nuevas },
+    (error, respuesta) => {
+      setCambiandoColecciones(false);
+
+      if (error) {
+        setError("No se pudieron actualizar las colecciones.");
+        return;
+      }
+
+      if (!respuesta?.ok) {
+        setError(
+          respuesta?.error || "Error al cambiar las colecciones."
+        );
+      }
+    }
+  );
+}
+
+function enviarEmoji(emoji) {
+  if(!socket.connected) {
+    setError("No hay conexión con el servidor.");
+    return;
+  }
+
+  setError("");
+
+  socket.timeout(5000).emit(
+    "emoji:enviar",
+    { emoji },
+    (error, respuesta) => {
+      if (error) {
+        setError("No se pudo enviar el emoji.");
+        return;
+      }
+
+      if(!respuesta?.ok) {
+        setError(respuesta?.error || "Error al enviar el emoji.");
+      }
+    }
+  );
+}
+
+useEffect(() => {
+  if (!mensajeCopia) {
+    return;
+  }
+
+  const temporizador = setTimeout(() => {
+    setMensajeCopia("");
+  }, 2500);
+
+  return () => clearTimeout(temporizador);
+}, [mensajeCopia]);
+
+useEffect(() => {
+  async function recuperarSesion() {
+    try {
+      const guardado = sessionStorage.getItem("guesser_sesion");
+
+      if (!guardado) {
+        return;
+      }
+
+      const sesion = JSON.parse(guardado);
+
+      const respuesta = await fetch(`/api/salas/${sesion.codigo}`, {
+        headers: {
+          'Authorization': `Bearer ${sesion.token}`
         }
-      } recuperarSesion();
-    }, []);
+      });
+
+      if (respuesta.status === 401 || respuesta.status === 404) {
+        sessionStorage.removeItem("guesser_sesion");
+        return;
+      }
+
+      const datos = await respuesta.json();
+
+      if(respuesta.ok) {
+        setSala(datos);
+        setToken(sesion.token);
+        setJugadorId(sesion.jugador_id);
+        setError("");
+      } else {
+        setError(datos.error);
+      }
+    } catch(error) {
+      console.error(error);
+      setError("No se pudo recuperar la sesion.");
+    }
+  } recuperarSesion();
+}, []);
 
 useEffect(() => {
   if(!sala?.codigo || !token) {
@@ -414,9 +685,30 @@ useEffect(() => {
         <section id="center" className="sala-guesser">
           <header className="cabecera-sala">
             <h1>GUESSER</h1>
-            <span>
-              Sala: <strong>{sala.codigo}</strong>
-            </span>
+
+            <div className="informacion-sala">
+              <span>
+                Sala: <strong>{sala.codigo}</strong>
+              </span>
+
+              {sala.estado === "en espera" && (
+                <div className="acciones-compartir">
+                  <button onClick={copiarCodigo}>
+                    📋 Copiar código
+                  </button>
+
+                  <button onClick={copiarEnlace}>
+                    🔗 Copiar enlace
+                  </button>
+                </div>
+              )}
+
+              {mensajeCopia && (
+                <span className="mensaje-copia" role="status">
+                  ✓ {mensajeCopia}
+                </span>
+              )}
+            </div>
           </header>
           {sala.estado === "en partida" ? (
             <article className="tarjeta-turno">
@@ -435,6 +727,21 @@ useEffect(() => {
                 horaServidor={sala.hora_servidor}
                 duracion={sala.duracion_fase}
               />
+              {sala.fase === "preguntas" &&
+                jugadorActivo &&
+                !jugadorActivo.conectado && (
+                  <div className="aviso-desconexion">
+                    <strong>⚠️ Jugador desconectado</strong>
+
+                    <p>
+                      Esperando la reconexión de {jugadorActivo.nombre}.
+                    </p>
+
+                    <p>
+                      Si no regresa en 15 segundos, se saltará su turno.
+                    </p>
+                  </div>
+              )}
               {sala.fase === "resultado" ? (
               <div className="resultado-turno">
 
@@ -632,7 +939,67 @@ useEffect(() => {
               </div>
               </article>
             ) : (
-              <h2>Sala de espera</h2>
+              <>
+                <h2>Sala de espera</h2>
+
+                <section className="panel-colecciones">
+                  <h3>🎲 Colecciones de personajes</h3>
+
+                  <p className="descripcion-colecciones">
+                    {sala.anfitrion_id === jugadorId
+                      ? "Selecciona una o más colecciones para la partida."
+                      : "Colecciones seleccionadas por el anfitrión."}
+                  </p>
+
+                  <div className="lista-colecciones">
+                    {sala.colecciones_disponibles.map(coleccion => {
+                      const seleccionada = sala.colecciones.includes(
+                        coleccion.id
+                      );
+
+                      return (
+                        <button
+                          key={coleccion.id}
+                          className={`tarjeta-coleccion ${
+                            seleccionada ? "coleccion-activa" : ""
+                          }`}
+                          onClick={() => cambiarColeccion(coleccion.id)}
+                          disabled={
+                            sala.anfitrion_id !== jugadorId ||
+                            cambiandoColecciones
+                          }
+                          aria-pressed={seleccionada}
+                        >
+                          <span className="icono-coleccion">
+                            {coleccion.icono}
+                          </span>
+
+                          <strong>{coleccion.nombre}</strong>
+
+                          <span className="cantidad-coleccion">
+                            {coleccion.cantidad} personajes
+                          </span>
+
+                          <span className="estado-coleccion">
+                            {seleccionada ? "✓ Seleccionada" : "Sin seleccionar"}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <p className="total-personajes">
+                    Personajes disponibles: {sala.cantidad_personajes}
+                  </p>
+
+                  {sala.cantidad_personajes < sala.jugadores.length && (
+                    <p className="error">
+                      No hay suficientes personajes para todos los jugadores.
+                      Selecciona más colecciones.
+                    </p>
+                  )}
+                </section>
+              </>
             )}
           {sala.estado !== "finalizado" && (
           <section className="participantes">
@@ -677,7 +1044,17 @@ useEffect(() => {
                     <strong className="puntaje-jugador">
                       {jugador.puntaje} pts
                     </strong>
-
+                    {sala.anfitrion_id === jugadorId &&
+                      jugador.id !== jugadorId &&
+                      jugador.conectado && (
+                        <button
+                          className="boton-ceder"
+                          onClick={() => cederAnfitrion(jugador)}
+                          title="Ceder rol de anfitrión"
+                        >
+                          👑 Ceder rol
+                        </button>
+                    )}
                   </li>
                 );
               })}
@@ -687,11 +1064,18 @@ useEffect(() => {
         )}
           {sala.anfitrion_id === jugadorId &&
           sala.estado === "en espera" && (
-            <button 
-            onClick={iniciarPartida} 
-            disabled={sala.jugadores.length < 2 || sala.jugadores.some(jugador => !jugador.conectado)
-            }
-            >Iniciar partida</button>
+            <button
+              onClick={iniciarPartida}
+              disabled={
+                sala.jugadores.length < 2 ||
+                sala.jugadores.some(jugador => !jugador.conectado) ||
+                sala.cantidad_personajes < sala.jugadores.length ||
+                sala.colecciones.length === 0 ||
+                cambiandoColecciones
+              }
+            >
+              Iniciar partida
+            </button>
           )}
           {sala.anfitrion_id === jugadorId &&
             sala.estado === "en partida" && (

@@ -1,21 +1,26 @@
-from flask import Flask, request, send_from_directory
+from flask import Flask, request, send_from_directory, Response
 from flask_cors import CORS
 import secrets
 import time
-from personajes import PERSONAJES
+from personajes import PERSONAJES, COLECCIONES
 import random
 from pathlib import Path
 from flask_socketio import SocketIO, join_room
 import emoji
 from datetime import datetime, timedelta, timezone
 from threading import RLock
+from http.client import HTTPSConnection, HTTPException
+from urllib.parse import urlsplit
+from functools import lru_cache
 
 app = Flask(__name__)
 CORS(app)
 
 socketio = SocketIO(
     app,
-    async_mode="threading"
+    async_mode="threading",
+    ping_interval=3,
+    ping_timeout=5
 )
 
 conexiones = {}
@@ -36,6 +41,83 @@ TIEMPO_PREGUNTAS = 90
 TIEMPO_VOTACION = 15
 TIEMPO_RESULTADO = 5
 MAX_SOLICITUDES = 3
+MAX_IMAGEN = 2 * 1024 * 1024
+MAX_CACHE_IMAGENES = 32
+
+DOMINIOS_IMAGENES = {
+    "httpbin.org"
+}
+
+def obtener_personajes_disponibles(colecciones):
+    ids = set()
+
+    for clave in colecciones:
+        if clave in COLECCIONES:
+            ids.update(COLECCIONES[clave]["personajes"])
+
+    return [
+        personaje
+        for personaje in PERSONAJES
+        if personaje["id"] in ids
+    ]
+
+def colecciones_publicas():
+    return [
+        {
+            "id": clave,
+            "nombre": coleccion["nombre"],
+            "icono": coleccion["icono"],
+            "cantidad": len(
+                obtener_personajes_disponibles([clave])
+            )
+        }
+        for clave, coleccion in COLECCIONES.items()
+    ]
+
+
+@lru_cache(maxsize=MAX_CACHE_IMAGENES)
+def descargar_imagen(url):
+    partes = urlsplit(url)
+
+    if (
+        partes.scheme != "https"
+        or partes.netloc not in DOMINIOS_IMAGENES
+    ):
+        raise ValueError("Origen no permitido.")
+
+    ruta = partes.path or "/"
+
+    if partes.query:
+        ruta += "?" + partes.query
+
+    conexion = HTTPSConnection(
+        partes.netloc,
+        timeout=5
+    )
+
+    try:
+        conexion.request("GET", ruta)
+
+        respuesta = conexion.getresponse()
+
+        tipo = respuesta.headers.get_content_type()
+
+        if respuesta.status != 200 or tipo not in (
+            "image/png",
+            "image/jpeg",
+            "image/webp"
+        ):
+            raise ValueError("Respuesta incorrecta.")
+
+        datos = respuesta.read(MAX_IMAGEN + 1)
+
+        if not datos or len(datos) > MAX_IMAGEN:
+            raise ValueError("Tamaño incorrecto.")
+
+        return datos, tipo
+
+    finally:
+        conexion.close()
 
 def validar_nombre(nombre):
     if not isinstance(nombre, str):
@@ -74,6 +156,7 @@ def iniciar_turno(sala):
 
     sala["fase"] = "preguntas"
     sala["solicitudes_usadas"] = 0
+    sala["ausente_desde"] = None
     sala["votos"] = {}
     sala["resultado"] = None
     sala["tiempo_restante_preguntas"] = None
@@ -181,32 +264,46 @@ def finalizar_partida(sala):
     sala["votos"] = {}
     sala["resultado"] = None
 
+def repartir_personajes(sala, disponibles):
+    jugadores = sala["jugadores"]
+    usos = sala["usos_personajes"]
+
+    opciones = list(disponibles)
+
+    random.shuffle(opciones)
+
+    opciones.sort(
+        key=lambda p: usos.get(p["id"], 0)
+    )
+
+    elegidos = opciones[:len(jugadores)]
+
+    for i, jugador in enumerate(jugadores):
+        anterior = jugador.get("personaje")
+
+        if anterior and anterior["id"] == elegidos[i]["id"]:
+            otro = (i + 1) % len(jugadores)
+
+            elegidos[i], elegidos[otro] = (
+                elegidos[otro],
+                elegidos[i]
+            )
+
+    for jugador, personaje in zip(jugadores, elegidos):
+        jugador["personaje"] = personaje
+
+        clave = personaje["id"]
+
+        usos[clave] = usos.get(clave, 0) + 1
+
 def preparar_nueva_ronda(sala):
     sala["ronda"] += 1
 
-    jugadores = sala["jugadores"]
-
-    anteriores = [
-        jugador["personaje"]
-        for jugador in jugadores
-    ]
-
-    personajes = random.sample(
-        PERSONAJES,
-        len(jugadores)
+    disponibles = obtener_personajes_disponibles(
+        sala["colecciones"]
     )
 
-    for i in range(len(jugadores)):
-        if personajes[i] == anteriores[i]:
-            otro = (i + 1) % len(jugadores)
-
-            personajes[i], personajes[otro] = (
-                personajes[otro],
-                personajes[i]
-            )
-
-    for jugador, personaje in zip(jugadores, personajes):
-        jugador["personaje"] = personaje
+    repartir_personajes(sala, disponibles)
 
     sortear_turnos(sala)
     iniciar_turno(sala)
@@ -236,6 +333,32 @@ def avanzar_turno(sala):
 
     preparar_nueva_ronda(sala)
 
+def debe_saltar_turno(sala):
+    if sala["fase"] != "preguntas":
+        return False
+
+    activo = next(
+        (j for j in sala["jugadores"]
+         if j["id"] == sala["jugador_activo_id"]),
+        None
+    )
+
+    if activo is None:
+        return True
+
+    if activo["conexiones"]:
+        sala["ausente_desde"] = None
+        return False
+
+    ahora = time.monotonic()
+
+    if sala.get("ausente_desde") is None:
+        sala["ausente_desde"] = ahora
+
+    return (
+        ahora - sala["ausente_desde"] >= TIEMPO_DESCONEXION
+    )
+
 def controlar_partida(codigo, sala_original):
     while True:
         socketio.sleep(0.25)
@@ -248,6 +371,21 @@ def controlar_partida(codigo, sala_original):
 
             if sala["estado"] != "en partida":
                 return
+
+            if len(sala["jugadores"]) < 2:
+                finalizar_partida(sala)
+                publicar_sala(codigo)
+                return
+
+            if debe_saltar_turno(sala):
+                print(
+                    f"[TURNO] Jugador ausente. "
+                    f"Avanzando turno en sala {codigo}."
+                )
+
+                avanzar_turno(sala)
+                publicar_sala(codigo)
+                continue
 
             limite = sala["tiempo_limite"]
 
@@ -341,7 +479,11 @@ def sala_publica(sala, jugador_id=None):
         "ya_voto": jugador_id in sala["votos"],
         "resultado": sala["resultado"],
         "ranking": sala["ranking"],
-
+        "colecciones": sala["colecciones"],
+        "colecciones_disponibles": colecciones_publicas(),
+        "cantidad_personajes": len(
+            obtener_personajes_disponibles(sala["colecciones"])
+        ),
         "anfitrion": sala["anfitrion"],
         "anfitrion_id": sala["anfitrion_id"],
         "jugadores": jugadores_publicos,
@@ -403,6 +545,14 @@ def conectar_sala(data):
 
     jugador["conexiones"].add(request.sid)
 
+    if jugador["id"] == sala["jugador_activo_id"]:
+        sala["ausente_desde"] = None
+
+        print(
+            f"[RECONEXION] {jugador['nombre']} "
+            f"en sala {codigo}."
+        )
+
     join_room(codigo)
 
     publicar_sala(codigo)
@@ -425,7 +575,22 @@ def desconectar_socket(reason=None):
     )
     if jugador is None:
         return
+
     jugador["conexiones"].discard(request.sid)
+
+    if (
+        not jugador["conexiones"]
+        and sala["estado"] == "en partida"
+        and sala["fase"] == "preguntas"
+        and jugador["id"] == sala["jugador_activo_id"]
+    ):
+        sala["ausente_desde"] = time.monotonic()
+
+        print(
+            f"[DESCONEXION] {jugador['nombre']} "
+            f"en sala {codigo}. Esperando 15 segundos."
+        )
+
     publicar_sala(codigo)
 
 @socketio.on("acierto:pedir")
@@ -603,6 +768,102 @@ def cerrar_partida():
 
         return {"ok": True}
 
+@socketio.on("sala:ceder")
+def ceder_anfitrion(data=None):
+    with bloqueo_salas:
+        conexion = conexiones.get(request.sid)
+
+        if not conexion:
+            return {"ok": False, "error":"No autorizado."}
+
+        codigo = conexion["codigo"]
+        sala = salas.get(codigo)
+
+        if not sala or sala["estado"] not in ("en espera", "en partida"):
+            return {"ok": False, "error": "Sala no disponible."}
+
+        if conexion["jugador_id"] != sala["anfitrion_id"]:
+            return {
+                "ok": False,
+                "error": "Solo el anfitrión puede ceder el rol."
+            }
+
+        destino = data.get("jugador_id") if isinstance(data, dict) else None
+
+        nuevo = next(
+            (j for j in sala["jugadores"] if j["id"] == destino),
+            None
+        )
+
+        if (
+            not nuevo
+            or destino == sala["anfitrion_id"]
+            or not nuevo["conexiones"]
+        ):
+            return {
+                "ok": False,
+                "error": "Elige a otro jugador conectado."
+            }
+
+        sala["anfitrion_id"] = nuevo["id"]
+        sala["anfitrion"] = nuevo["nombre"]
+
+        publicar_sala(codigo)
+
+        return {"ok": True}
+
+@socketio.on("colecciones:cambiar")
+def cambiar_colecciones(data):
+    with bloqueo_salas:
+        conexion = conexiones.get(request.sid)
+
+        if conexion is None:
+            return {"ok": False, "error": "No autorizado."}
+
+        codigo = conexion["codigo"]
+        sala = salas.get(codigo)
+
+        if sala is None:
+            return {"ok": False, "error": "La sala no existe."}
+
+        if conexion["jugador_id"] != sala["anfitrion_id"]:
+            return {
+                "ok": False,
+                "error": "Solo el anfitrión puede cambiar las colecciones."
+            }
+
+        if sala["estado"] != "en espera":
+            return {
+                "ok": False,
+                "error": "No puedes modificar las colecciones durante la partida."
+            }
+
+        if not isinstance(data, dict):
+            return {"ok": False, "error": "Datos incorrectos."}
+
+        seleccion = data.get("colecciones")
+
+        if not isinstance(seleccion, list) or not seleccion:
+            return {
+                "ok": False,
+                "error": "Selecciona al menos una colección."
+            }
+
+        if any(
+            not isinstance(clave, str) or clave not in COLECCIONES
+            for clave in seleccion
+        ):
+            return {
+                "ok": False,
+                "error": "Colección no válida."
+            }
+
+        sala["colecciones"] = list(dict.fromkeys(seleccion))
+
+        publicar_sala(codigo)
+
+        return {"ok": True}
+
 @socketio.on("emoji:enviar")
 def enviar_emoji(data):
     conexion = conexiones.get(request.sid)
@@ -699,7 +960,8 @@ def create_sala():
         "votos": {},
         "resultado": None,
         "ranking": [],
-
+        "colecciones": list(COLECCIONES.keys()),
+        "usos_personajes": {},
         "anfitrion": nombre,
         "anfitrion_id": jugador["id"],
         "jugadores": [jugador],
@@ -828,13 +1090,22 @@ def iniciar_partida(codigo):
     if any(not j["conexiones"] for j in sala["jugadores"]):
         return {"error": "Todos los jugadores deben estar conectados para iniciar la partida."}, 409
     
-    if len(PERSONAJES) < len(sala["jugadores"]):
-        return {"error": "No hay suficientes personajes para todos los jugadores."}, 409
-    
-    personajes = random.sample(PERSONAJES, len(sala["jugadores"]))
+    disponibles = obtener_personajes_disponibles(
+        sala["colecciones"]
+    )
 
-    for j, personaje in zip(sala["jugadores"], personajes):
-        j["personaje"] = personaje
+    if len(disponibles) < len(sala["jugadores"]):
+        return {
+            "error": (
+                "No hay suficientes personajes en las colecciones "
+                "seleccionadas. Selecciona más colecciones."
+            )
+        }, 409
+
+    sala["usos_personajes"] = {}
+
+    repartir_personajes(sala, disponibles)
+
     sala["estado"] = "en partida"
     sala["ronda"] = 1
 
@@ -884,12 +1155,31 @@ def obtener_imagen(codigo, jugador_id):
     if objetivo is None or "personaje" not in objetivo:
         return {"error": "Personaje no encontrado."}, 404
     
-    respuesta = send_from_directory(
-        DIRECTORIO_IMAGENES,
-        objetivo["personaje"]["imagen"]
-    )
+    imagen = objetivo["personaje"]["imagen"]
+
+    if imagen.startswith("https://"):
+        try:
+            datos, tipo = descargar_imagen(imagen)
+
+            respuesta = Response(
+                datos,
+                mimetype=tipo
+            )
+
+        except (ValueError, OSError, HTTPException):
+            return {
+                "error": "No se pudo cargar la imagen externa."
+            }, 502
+
+    else:
+        respuesta = send_from_directory(
+            DIRECTORIO_IMAGENES,
+            imagen
+        )
 
     respuesta.headers["Cache-Control"] = "private, no-store"
+    respuesta.headers["X-Content-Type-Options"] = "nosniff"
+
     return respuesta
 
 if __name__ == '__main__':
