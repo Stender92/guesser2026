@@ -37,7 +37,7 @@ PERSONAJES = [
     {"id": 31, "nombre": "Starkiller", "imagen": "starkiller.webp"},
     {"id": 32, "nombre": "Nathan Drake", "imagen": "nathan_drake.webp"},
     {"id": 33, "nombre": "Solid Snake", "imagen": "solid_snake.webp"},
-    {"id": 34, "nombre": "Kirby", "imagen": "kirby.webp"},
+    {"id": 34, "nombre": "Kirby", "imagen": "kirby.png"},
     {"id": 35, "nombre": "Ocelot", "imagen": "ocelot.webp"},
     {"id": 36, "nombre": "Crash Bandicoot", "imagen": "crash_bandicoot.webp"},
     {"id": 37, "nombre": "Big Daddy", "imagen": "big_daddy.webp"},

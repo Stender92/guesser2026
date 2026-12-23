@@ -86,55 +86,6 @@ function App() {
     }
   }
 
-  async function intentarReconexion(codigoSala) {
-  const clave = claveSesion(codigoSala, nombre);
-
-  const guardado = localStorage.getItem(clave);
-
-  if (!guardado) {
-    return false;
-  }
-
-  const sesion = JSON.parse(guardado);
-
-  const respuesta = await fetch(
-    `/api/salas/${codigoSala}`,
-    {
-      headers: {
-        Authorization: `Bearer ${sesion.token}`
-      }
-    }
-  );
-
-  if (respuesta.status === 401 || respuesta.status === 404) {
-    localStorage.removeItem(clave);
-    return false;
-  }
-
-  if (!respuesta.ok) {
-    throw new Error("No se pudo recuperar la partida.");
-  }
-
-  const datos = await respuesta.json();
-
-  const jugador = datos.jugadores.find(
-    j => j.id === sesion.jugador_id
-  );
-
-  if (!jugador) {
-    localStorage.removeItem(clave);
-    return false;
-  }
-
-  guardarSala({
-    ...datos,
-    token: sesion.token,
-    jugador_id: sesion.jugador_id
-  });
-
-  return true;
-}
-
 async function intentarReconexion(codigoSala) {
   const clave = claveSesion(codigoSala, nombre);
 
@@ -147,8 +98,9 @@ async function intentarReconexion(codigoSala) {
   const sesion = JSON.parse(guardado);
 
   const respuesta = await fetch(
-    `/api/salas/${codigoSala}`,
+    `/api/salas/${codigoSala}/reconectar`,
     {
+      method: "POST",
       headers: {
         Authorization: `Bearer ${sesion.token}`
       }
@@ -253,7 +205,10 @@ async function unirseSala() {
             jugador => jugador.id === jugadorId
           );
 
-          if (jugadorActual) {
+          if (
+            jugadorActual &&
+            (!respuesta.ok || sala.estado !== "en partida")
+          ) {
             localStorage.removeItem(
               claveSesion(sala.codigo, jugadorActual.nombre)
             );
@@ -275,7 +230,7 @@ async function unirseSala() {
           const datos = await respuesta.json();
           setError(datos.error);
         }
-      } catch(error) {
+      } catch {
         setError("No se pudo abandonar la sala.");
       }
     }
@@ -306,102 +261,36 @@ async function unirseSala() {
       }
     }
 
-    async function nuevaRonda(){
-      setError("");
-
-      try{
-        const respuesta = await fetch(
-          `/api/salas/${sala.codigo}/rondas`, {
-            method: 'POST',
-            headers: {
-              'Authorization': `Bearer ${token}`
-            }
-          }
-        );
-
-        const datos = await respuesta.json();
-        if (respuesta.ok) {
-          setSala(datos);
-        } else {
-          setError(datos.error);
-        }
-
-      } catch(error) {
-        console.error(error);
-        setError("No se pudo iniciar una nueva ronda.")
-      }
-    }
-
-    function solicitarAcierto() {
-      if (!socket.connected) {
-        setError("No hay conexion con el servidor.")
-        return;
-      }
-
-      setError("");
-      socket.timeout(5000).emit(
-        "acierto:pedir",
-        (error, respuesta) => {
-          if (error) {
-            setError("No se pudo solicitar la votacion.");
-            return;
-          }
-          if (!respuesta?.ok) {
-            setError(respuesta?.error || "Error al solicitar la votacion.")
-          }
-        }
-      )
-    }
-
-    function votarAcierto(voto) {
-      if (!socket.connected) {
-        setError("No hay conexion con el servidor.");
-        return;
-      }
-      setError("");
-
-      socket.timeout(5000).emit(
-        "acierto:votar",
-        { voto },
-        (error, respuesta) => {
-          if (error) {
-            setError("No se pudo enviar el voto.");
-            return;
-          }
-          if (!respuesta?.ok) {
-            setError(respuesta?.error || "Error al votar.");
-          }
-        }
-      )
-    }
-
-    function cancelarAcierto() {
-      if (!socket.connected) {
-        setError("No hay conexion con el servidor.");
-        return;
-      }
-      setError("");
-
-      socket.timeout(5000).emit(
-        "acierto:cancelar",
-        (error, respuesta) => {
-          if (error) {
-            setError("No se pudo cancelar la votacion.");
-            return;
-          }
-          if (!respuesta?.ok) {
-            setError(respuesta?.error || "Error al cancelar.");
-          }
-        }
-      )
-    }
-
-function finalizarPartida() {
+function enviarEvento(evento, mensajeError, ...datos) {
   if (!socket.connected) {
     setError("No hay conexión con el servidor.");
     return;
   }
 
+  setError("");
+
+  socket.timeout(5000).emit(evento, ...datos, (error, respuesta) => {
+    if (error) {
+      setError(mensajeError);
+    } else if (!respuesta?.ok) {
+      setError(respuesta?.error || mensajeError);
+    }
+  });
+}
+
+function solicitarAcierto() {
+  enviarEvento("acierto:pedir", "No se pudo solicitar la votación.");
+}
+
+function votarAcierto(voto) {
+  enviarEvento("acierto:votar", "No se pudo enviar el voto.", { voto });
+}
+
+function cancelarAcierto() {
+  enviarEvento("acierto:cancelar", "No se pudo cancelar la votación.");
+}
+
+function finalizarPartida() {
   const confirmado = window.confirm(
     "¿Estás seguro de que deseas finalizar la partida?\n\n" +
     "Se conservarán los puntos obtenidos y se mostrará " +
@@ -412,29 +301,13 @@ function finalizarPartida() {
     return;
   }
 
-  setError("");
-
-  socket.timeout(5000).emit(
+  enviarEvento(
     "partida:finalizar",
-    (error, respuesta) => {
-      if (error) {
-        setError("No se pudo finalizar la partida.");
-        return;
-      }
-
-      if (!respuesta?.ok) {
-        setError(respuesta?.error || "Error al finalizar la partida.");
-      }
-    }
+    "No se pudo finalizar la partida."
   );
 }
 
 function cederAnfitrion(jugador) {
-  if (!socket.connected) {
-    setError("No hay conexión con el servidor.");
-    return;
-  }
-
   const confirmado = window.confirm(
     `¿Deseas ceder el rol de anfitrión a ${jugador.nombre}?\n\n` +
     "Perderás los permisos de administración de la sala."
@@ -444,23 +317,10 @@ function cederAnfitrion(jugador) {
     return;
   }
 
-  setError("");
-
-  socket.timeout(5000).emit(
+  enviarEvento(
     "sala:ceder",
-    { jugador_id: jugador.id },
-    (error, respuesta) => {
-      if (error) {
-        setError("No se pudo transferir el rol de anfitrión.");
-        return;
-      }
-
-      if (!respuesta?.ok) {
-        setError(
-          respuesta?.error || "Error al transferir el rol."
-        );
-      }
-    }
+    "No se pudo transferir el rol de anfitrión.",
+    { jugador_id: jugador.id }
   );
 }
 
@@ -723,6 +583,7 @@ useEffect(() => {
                 </span>
               </div>
               <Temporizador
+                key={sala.tiempo_limite}
                 tiempoLimite={sala.tiempo_limite}
                 horaServidor={sala.hora_servidor}
                 duracion={sala.duracion_fase}
@@ -941,7 +802,25 @@ useEffect(() => {
             ) : (
               <>
                 <h2>Sala de espera</h2>
+                  <label className="tiempo-preguntas">
+                    Tiempo de preguntas por turno
 
+                    <select
+                      value={sala.tiempo_preguntas}
+                      disabled={sala.anfitrion_id !== jugadorId}
+                      onChange={e => enviarEvento(
+                        "tiempo:cambiar",
+                        "No se pudo cambiar el tiempo.",
+                        Number(e.target.value)
+                      )}
+                    >
+                      {sala.tiempos_permitidos.map(t => (
+                        <option key={t} value={t}>
+                          {t} segundos
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 <section className="panel-colecciones">
                   <h3>🎲 Colecciones de personajes</h3>
 

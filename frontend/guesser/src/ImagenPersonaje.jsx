@@ -8,9 +8,6 @@ function ImagenPersonaje({ codigo, jugadorId, token, ronda }) {
         const controlador = new AbortController();
         let urlTemporal = null;
 
-        setImagen(null);
-        setError(false);
-
         async function cargarImagen(){
             try {
                 const respuesta = await fetch(

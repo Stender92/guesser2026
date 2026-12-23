@@ -5,41 +5,35 @@ function Temporizador({
   horaServidor,
   duracion
 }) {
-    const [segundos, setSegundos] = useState(0);
-    
-    useEffect (() => {
-        if (!tiempoLimite || !horaServidor || !duracion) {
-            setSegundos(0);
-            return;
-        }
+  const restante = Date.parse(tiempoLimite) - Date.parse(horaServidor);
+  const valido = Number.isFinite(restante) && duracion > 0;
 
-        const limite = new Date(tiempoLimite).getTime();
-        const servidor = new Date(horaServidor).getTime();
-        const restante = limite - servidor;
-        const inicio = performance.now();
+  const [segundos, setSegundos] = useState(() =>
+    valido ? Math.max(0, Math.ceil(restante / 1000)) : 0
+  );
 
-        function actualizarTiempo(){
-            const trasncurrido = performance.now() - inicio;
-            const tiempo = Math.max(
-                0,
-                Math.ceil((restante - trasncurrido) / 1000)
-            );
-            setSegundos(tiempo);
-        }
+  useEffect(() => {
+    if (!valido) return;
 
-        actualizarTiempo();
-        const intervalo = setInterval(actualizarTiempo, 250);
+    const fin = performance.now() + restante;
 
-        return () => clearInterval(intervalo);
-    }, [tiempoLimite, horaServidor, duracion]);
+    const intervalo = setInterval(() => {
+      const tiempo = Math.ceil((fin - performance.now()) / 1000);
 
-    if (!tiempoLimite || !duracion) {
-        return null;
-    }
+      setSegundos(Math.max(0, tiempo));
 
-    const minutos = Math.floor(segundos / 60);
-     const segundosRestantes = segundos % 60;
+      if (tiempo <= 0) {
+        clearInterval(intervalo);
+      }
+    }, 250);
 
+    return () => clearInterval(intervalo);
+  }, [restante, valido]);
+
+  if (!valido) return null;
+
+  const minutos = Math.floor(segundos / 60);
+  const segundosRestantes = segundos % 60;
   const porcentaje = Math.min(
     100,
     (segundos / duracion) * 100
