@@ -5,6 +5,10 @@
 Juego multijugador en tiempo real desarrollado para el Taller de
 Desarrollo de Aplicaciones 2026.
 
+## Enlace público Render
+
+https://guesser2026.onrender.com
+
 ## Características
 
 - Creación de salas privadas mediante códigos de cuatro caracteres.
@@ -134,14 +138,6 @@ a backend/dist para actualizar la versión servida por Flask.
 - Solicitudes máximas por turno: 3.
 - Tiempo de tolerancia ante desconexiones: 15 segundos.
 
-## Consideraciones
-
-Las salas y partidas se almacenan en memoria.
-
-Al reiniciar el servidor se eliminan las partidas existentes.
-
-La recuperación de sesión requiere conservar las credenciales
-almacenadas en el mismo perfil del navegador.
 
 Taller de Desarrollo de Aplicaciones 2026.
 
